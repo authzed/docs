@@ -19,7 +19,7 @@ Before SpiceDB v1.40, [caveats] were the recommended way to support time-bound p
 - Expired caveats are not automatically garbage collected.
   This can lead to many caveated relationships in the system and increase the costs of loading and evaluating those into the runtime.
 
-After SpiceDB v1.4.0, and if you need to grant temporary access to a resource, you can do so by writing relationships that expire after a certain time.
+Since SpiceDB v1.40.0, if you need to grant temporary access to a resource, you can do so by writing relationships that expire after a certain time.
 
 The time must be specified in [RFC 3339 format].
 
