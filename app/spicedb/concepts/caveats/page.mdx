@@ -221,7 +221,12 @@ zed relationship create resource:specificresource viewer user:specificuser --cav
 <Callout type="info">
   Please note the use of single quotes to escape the characters in the JSON representation of the
   context. You don't need character escaping when providing context using zed in the Authzed
-  Playground.
+  Playground. For example, in the Playground (no single quotes or spaces):
+
+```shell
+zed relationship create resource:specificresource viewer user:specificuser --caveat first_caveat:{"first_parameter":42}
+```
+
 </Callout>
 
 ## Full Example
