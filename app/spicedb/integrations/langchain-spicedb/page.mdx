@@ -1,524 +1,477 @@
 ---
 title: "Use SpiceDB with LangChain & LangGraph for RAG & AI Agent Authorization"
-description: "Enforce per-document authorization in LangChain and LangGraph RAG pipelines using the langchain-spicedb library's retriever, filter, node, and permission tools."
+description: "Keep documents a user can't see out of LangChain and LangGraph RAG pipelines and agents with the langchain-spicedb library: post-filtering, pre-filtering, LangGraph nodes and permission tools."
 ---
 
 import { Callout } from "nextra/components";
 
 # Use SpiceDB with LangChain & LangGraph for RAG & AI Agent Authorization
 
-This guide explains how to enforce fine-grained, per-document authorization in Retrieval-Augmented Generation (RAG) pipelines or with AI Agents, using the official [LangChain SpiceDB](https://pypi.org/project/langchain-spicedb/) library
+This guide shows how to enforce fine-grained, per-document authorization in Retrieval-Augmented Generation (RAG) pipelines and AI agents with the [langchain-spicedb](https://pypi.org/project/langchain-spicedb/) library.
 
-Retrieval-Augmented Generation (RAG) systems combine vector search with large language models to answer questions using your organization's knowledge base.
-However, without proper authorization controls, these systems can inadvertently leak sensitive information to unauthorized users.
+Say you ask your company's AI assistant what's on the Q3 roadmap.
+It searches the wiki, pulls the five most relevant chunks and hands them to the LLM.
+One of those chunks comes from a board deck you were never meant to see.
+Nothing stopped it: the vector store has no idea who you are, and the LLM summarizes whatever it's given.
 
-The Langchain-SpiceDB library integrates SpiceDB's fine-grained authorization directly into LangChain / LangGraph pipelines by implementing **post-filter authorization**. Documents are first retrieved based on semantic similarity, then filtered through SpiceDB permission checks before being passed to your LLM. This maintains the quality of vector search while ensuring strict authorization controls.
+langchain-spicedb checks every chunk against SpiceDB before the model reads it.
+It ships as ordinary LangChain and LangGraph components that fit the chain or graph you already have, with any vector store.
+
+## Post-Filtering and Pre-Filtering
+
+You can check permissions after retrieval, or before it.
+
+**Post-filtering** searches the whole corpus, then asks SpiceDB in one `CheckBulkPermissions` call which results the user can see.
+Search quality is whatever your vector store gives you, but if a user can see 2% of the corpus, most of their top-k results get thrown away.
+
+**Pre-filtering** asks SpiceDB for every document the user can see with `LookupResources`, turns that list into a vector store filter, and then searches.
+It suits users who see a small slice of a big corpus, and struggles when the slice is big, because the filter has to carry every allowed ID.
+
+Post-filtering is the more common choice, but the right one depends on how much of the corpus your users can see.
+The [Pinecone guide](/spicedb/integrations/pinecone) compares the two in more depth.
 
 ## Installation
-
-Install the base library using pip:
 
 ```bash
 pip install langchain-spicedb
 ```
 
-## Choosing the Right Component
+That includes LangChain support.
+For LangGraph, install `langchain-spicedb[langgraph]`.
+The library needs Python 3.11 or later.
 
-The library provides four main components, each designed for different use cases.
-Full examples can be found in the repository linked at the bottom of this page.
+## Quick Start
 
-| Component                                                                                                                                                   | Use Case                         | Best For                                                                                     |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------- |
-| [**SpiceDBRetriever**](https://github.com/authzed/langchain-spicedb/blob/main/docs/langchain-integration/langchain-spicedb-retriever.mdx)                   | Simple RAG pipelines             | Drop-in replacement for any retriever. Wraps your existing retriever with authorization.     |
-| [**SpiceDBAuthFilter**](https://github.com/authzed/langchain-spicedb/blob/main/langchain_spicedb/langchain_runnable.py)                                     | LangChain chains with middleware | Filtering documents in the middle of a chain. Reusable across different users via `config`.  |
-| [**LangGraph Node**](https://github.com/authzed/langchain-spicedb/blob/main/docs/langgraph-guide.md)                                                        | LangGraph workflows              | Complex multi-step workflows with state management. Provides authorization metrics in state. |
-| [**Permission Tools**](https://github.com/authzed/langchain-spicedb/blob/main/docs/langchain-integration/langchain-spicedb-tools.mdx#spicedbpermissiontool) | Agentic workflows                | Give agents the ability to check permissions before taking actions.                          |
+Start SpiceDB locally:
 
-Let's explore each component in detail.
-
-## 1. SpiceDBRetriever
-
-`SpiceDBRetriever` wraps any existing LangChain retriever and adds authorization filtering.
-This is the simplest approach when building RAG chains for a single user context.
-
-```python
-from langchain_spicedb import SpiceDBRetriever
-
-retriever = SpiceDBRetriever(
-    base_retriever=vector_store.as_retriever(), # works with any vector DB
-    subject_id="alice",
-    subject_type="user",
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    resource_type="article",
-    resource_id_key="article_id",
-    permission="view",
-)
-
-docs = await retriever.ainvoke("query")
+```bash
+docker run --rm -p 50051:50051 authzed/spicedb serve --grpc-preshared-key "somerandomkeyhere"
 ```
 
-The retriever fetches documents using your vector store's semantic search, then checks SpiceDB permissions for each document.
-Only documents that `alice` has the `view` permission for are returned.
-
-<Callout type="info">
-  Each document's metadata must include a field (specified by `resource_id_key`) that contains the
-  resource identifier used in SpiceDB. This is how the library knows which SpiceDB resource to check
-  permissions against.
-</Callout>
-
-**When to use this approach:**
-
-- You're building a simple RAG chain with a fixed user context
-- The user doesn't change between invocations
-- You want the simplest possible integration
-
-## 2. SpiceDBAuthFilter
-
-`SpiceDBAuthFilter` provides a reusable filter component that accepts the user context at runtime.
-This allows you to build a single chain that serves multiple users, each receiving answers based only on documents they can access.
+Then run this script.
+It tells SpiceDB that alice can view the roadmap and the salary bands and bob can only view the roadmap, then asks the same question as each of them.
+You don't need an LLM or an API key, but LangChain's in-memory vector store needs numpy (`pip install numpy`).
 
 ```python
-from langchain_spicedb import SpiceDBAuthFilter
-from langchain_core.runnables import RunnableParallel, RunnablePassthrough
-from langchain_core.output_parsers import StrOutputParser
+from authzed.api.v1 import (
+    InsecureClient,
+    ObjectReference,
+    Relationship,
+    RelationshipUpdate,
+    SubjectReference,
+    WriteRelationshipsRequest,
+    WriteSchemaRequest,
+)
+from langchain_core.documents import Document
+from langchain_core.embeddings import DeterministicFakeEmbedding
+from langchain_core.vectorstores import InMemoryVectorStore
 
-# Create the authorization filter (no user specified yet)
-auth_filter = SpiceDBAuthFilter(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    resource_type="document",
-    resource_id_key="doc_id",
+from langchain_spicedb import SpiceDBAuthFilter
+
+ENDPOINT, TOKEN = "localhost:50051", "somerandomkeyhere"
+
+# 1. Tell SpiceDB who can view what
+spicedb = InsecureClient(ENDPOINT, TOKEN)
+spicedb.WriteSchema(
+    WriteSchemaRequest(
+        schema="""
+        definition user {}
+
+        definition article {
+            relation viewer: user
+            permission view = viewer
+        }
+        """
+    )
 )
 
-# Build a reusable chain
-prompt = ChatPromptTemplate.from_messages([
-    ("system", "Answer based only on the provided context."),
-    ("human", "Context: {context}\n\nQuestion: {question}")
-])
 
-chain = (
-    RunnableParallel({
-        "context": retriever | auth_filter,  # Authorization happens here
-        "question": RunnablePassthrough(),
-    })
+def viewer(article_id: str, user: str) -> RelationshipUpdate:
+    return RelationshipUpdate(
+        operation=RelationshipUpdate.OPERATION_TOUCH,
+        relationship=Relationship(
+            resource=ObjectReference(object_type="article", object_id=article_id),
+            relation="viewer",
+            subject=SubjectReference(object=ObjectReference(object_type="user", object_id=user)),
+        ),
+    )
+
+
+written = spicedb.WriteRelationships(
+    WriteRelationshipsRequest(
+        updates=[viewer("roadmap", "alice"), viewer("salaries", "alice"), viewer("roadmap", "bob")]
+    )
+)
+
+# 2. A vector store that knows nothing about permissions
+vector_store = InMemoryVectorStore(DeterministicFakeEmbedding(size=256))
+vector_store.add_documents(
+    [
+        Document("Q3 roadmap: ship the agent SDK.", metadata={"article_id": "roadmap"}),
+        Document("2026 salary bands by level.", metadata={"article_id": "salaries"}),
+    ]
+)
+
+# 3. Filter whatever the retriever finds by what SpiceDB says
+auth = SpiceDBAuthFilter(
+    spicedb_endpoint=ENDPOINT,
+    spicedb_token=TOKEN,
+    resource_type="article",
+    resource_id_key="article_id",
+)
+chain = vector_store.as_retriever() | auth
+
+for user in ("alice", "bob"):
+    docs = chain.invoke(
+        "What are we working on?",
+        config={"configurable": {"subject_id": user, "zedtoken": written.written_at.token}},
+    )
+    print(user, "->", [doc.metadata["article_id"] for doc in docs])
+```
+
+```
+alice -> ['salaries', 'roadmap']
+bob -> ['roadmap']
+```
+
+Same chain, same question, different answers.
+The user arrives in `config` at call time, so one chain serves everyone.
+The `zedtoken` makes the checks see the relationships you wrote a moment ago, as [Fresh Permissions Need a ZedToken](#fresh-permissions-need-a-zedtoken) explains.
+
+To get an answer instead of a list of documents, add a prompt and a model after the filter:
+
+```python
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
+
+
+def format_docs(docs):
+    return "\n\n".join(doc.page_content for doc in docs)
+
+
+prompt = ChatPromptTemplate.from_template(
+    "Answer using only this context:\n\n{context}\n\nQuestion: {question}"
+)
+rag = (
+    {"context": vector_store.as_retriever() | auth | format_docs, "question": RunnablePassthrough()}
     | prompt
-    | llm # needs to be defined
+    | llm  # any LangChain chat model, e.g. init_chat_model("anthropic:claude-sonnet-5-5")
     | StrOutputParser()
 )
 
-# Invoke with different users by passing subject_id in config
-answer_alice = await chain.ainvoke(
-    "What are the Q4 results?",
-    config={"configurable": {"subject_id": "user:alice"}}
-)
-
-answer_bob = await chain.ainvoke(
-    "What are the Q4 results?",
-    config={"configurable": {"subject_id": "user:bob"}}
+answer = rag.invoke(
+    "What are we working on?",
+    config={"configurable": {"subject_id": "bob", "zedtoken": written.written_at.token}},
 )
 ```
 
-Alice and Bob each receive answers based only on the Q4 documents they're authorized to view.
-The same chain handles both requests, with authorization determined by the `subject_id` passed in the config.
+Bob's prompt only ever contains the roadmap.
+The salary bands never reach the model, so no clever prompt can coax them out of it.
 
-**When to use this approach:**
+## Choosing a Component
 
-- You're building a multi-tenant RAG system
-- The same chain needs to serve many different users
-- You want to reuse chains across requests while maintaining per-user authorization
+| Component                                            | Use it to                                                       |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| `SpiceDBAuthFilter`                                  | Post-filter an LCEL chain, as in the quick start                |
+| `SpiceDBPreFilterRetriever`                          | Pre-filter an LCEL chain                                        |
+| `create_check_permissions_node`                      | Post-filter in a LangGraph graph                                |
+| `create_lookup_resources_node`                       | Pre-filter in a LangGraph graph; it replaces your retrieve node |
+| `SpiceDBPermissionTool`, `SpiceDBBulkPermissionTool` | Let an agent ask "may this user do X?" before it acts           |
 
-## 3. LangGraph Authorization Node
+These settings map the components to your schema:
 
-For complex, multi-step RAG workflows, LangGraph provides explicit control over each stage of your pipeline.
-The LangChain-SpiceDB library includes a state definition and authorization node factory designed specifically for LangGraph integration.
+| Parameter         | Default         | What it does                                                |
+| ----------------- | --------------- | ----------------------------------------------------------- |
+| `resource_type`   | `"document"`    | The definition your documents live under, such as `article` |
+| `subject_type`    | `"user"`        | The definition your users live under                        |
+| `permission`      | `"view"`        | The permission to check. The tools let the model choose it  |
+| `resource_id_key` | `"resource_id"` | The document metadata key that holds the resource ID        |
+
+### Post-Filtering a Chain
+
+`SpiceDBAuthFilter` is the filter from the quick start.
+Put it after any retriever.
+It returns the authorized documents in retrieval order, or with `return_metrics=True`, an `AuthorizationResult` that also carries `total_retrieved`, `total_authorized`, `authorization_rate`, `denied_resource_ids`, `check_latency_ms` and `checked_at`.
+
+A user who can see few of the top-k results gets only those.
+If answers come back thin, retrieve more, such as `vector_store.as_retriever(search_kwargs={"k": 20})`, or pre-filter.
+
+### Pre-Filtering a Chain
+
+`SpiceDBPreFilterRetriever` runs `LookupResources`, then a filtered search.
+Vector stores don't share a filter syntax, so you pass `filter_factory` to turn the allowed IDs into yours.
+Results whose `resource_id_key` isn't one of those IDs are dropped, so a filter your store silently ignores costs you results, not someone else's documents.
 
 ```python
-from langgraph.graph import StateGraph, END
-from langchain_spicedb import create_auth_node, RAGAuthState
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_spicedb import SpiceDBPreFilterRetriever
 
-# Use the provided state definition
-graph = StateGraph(RAGAuthState)
-
-def retrieve_node(state):
-    """Retrieve documents from vector store"""
-    docs = retriever.invoke(state["question"])
-    return {"retrieved_documents": docs}
-
-def generate_node(state):
-    """Generate answer from authorized documents"""
-    # Only authorized documents are available here
-    context = "\n\n".join([
-        doc.page_content
-        for doc in state["authorized_documents"]
-    ])
-
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", "Answer based only on the provided context."),
-        ("human", "Question: {question}\n\nContext: {context}")
-    ])
-
-    llm = ChatOpenAI(model="gpt-4")
-    messages = prompt.format_messages(
-        question=state["question"],
-        context=context
-    )
-    answer = llm.invoke(messages)
-
-    return {"answer": answer.content}
-
-# Add nodes to graph
-graph.add_node("retrieve", retrieve_node)
-graph.add_node("authorize", create_auth_node(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    resource_type="article",
+retriever = SpiceDBPreFilterRetriever(
+    vector_store=vector_store,
+    # InMemoryVectorStore filters with a function. Pinecone and Chroma take
+    # a dict instead: lambda ids: {"filter": {"article_id": {"$in": ids}}}
+    filter_factory=lambda ids: {"filter": lambda doc: doc.metadata["article_id"] in ids},
     resource_id_key="article_id",
-))
-graph.add_node("generate", generate_node)
+    spicedb_endpoint="localhost:50051",
+    spicedb_token="somerandomkeyhere",
+    resource_type="article",
+)
 
-# Define edges
+docs = retriever.invoke(
+    "What are we working on?",
+    config={"configurable": {"subject_id": "bob", "zedtoken": written.written_at.token}},
+)
+```
+
+<Callout type="warning">
+  Pre-filtering puts every ID the user can see into your vector store query, and many stores cap how
+  many values an `$in` filter holds. If users can see thousands of documents, post-filter instead.
+</Callout>
+
+## LangGraph
+
+`create_check_permissions_node` post-filters inside a graph.
+It reads `retrieved_documents` and `zedtoken` from state and the user from the run's context, then writes `authorized_documents` and `auth_results`:
+
+```python
+from langgraph.graph import END, StateGraph
+from langchain_spicedb import RAGAuthState, create_check_permissions_node
+
+graph = StateGraph(RAGAuthState)
+graph.add_node("retrieve", retrieve)  # your node, writes retrieved_documents
+graph.add_node(
+    "authorize",
+    create_check_permissions_node(
+        spicedb_endpoint="localhost:50051",
+        spicedb_token="somerandomkeyhere",
+        resource_type="article",
+        resource_id_key="article_id",
+    ),
+)
+graph.add_node("generate", generate)  # your node, reads authorized_documents
 graph.set_entry_point("retrieve")
 graph.add_edge("retrieve", "authorize")
 graph.add_edge("authorize", "generate")
 graph.add_edge("generate", END)
 
-# Compile and run
 app = graph.compile()
-result = await app.ainvoke({
-    "question": "What is SpiceDB?",
-    "subject_id": "user:alice",
-})
-
-print(result["answer"])
-```
-
-The authorization node reads documents from `state["retrieved_documents"]`, checks permissions, and writes authorized documents to `state["authorized_documents"]`.
-Authorization metrics are automatically included in `state["auth_results"]`.
-
-<Callout type="info">
-  LangGraph is ideal when you need explicit control over each pipeline step, want to maintain state
-  across multiple conversation turns, or need complex branching logic based on authorization
-  results.
-</Callout>
-
-**When to use this approach:**
-
-- You need multi-step RAG pipelines (retrieval, reranking, generation, etc.)
-- Your workflow includes conditional branching based on authorization
-- You want explicit visibility into each stage of processing
-- You're building conversational systems that maintain state across turns
-
-### Extending RAGAuthState
-
-The base `RAGAuthState` includes fields for questions, documents, and authorization results.
-You can extend it to add custom fields to track additional state like conversation history, user preferences, or metadata.
-
-```python
-from langchain_spicedb import RAGAuthState
-from typing import List
-
-class CustomerSupportState(RAGAuthState):
-    conversation_history: List[dict]
-    customer_tier: str
-    sentiment_score: float
-
-graph = StateGraph(CustomerSupportState)
-
-def personalized_generate(state):
-    """Generate response considering customer context"""
-    tier = state["customer_tier"]
-    sentiment = state["sentiment_score"]
-
-    # Adjust response based on custom state
-    # ... your generation logic
-
-    return {"answer": response}
-```
-
-This pattern allows you to combine authorization with other application-specific state management needs.
-For more details on what the LangGraph library does, check out [the docs](https://github.com/authzed/langchain-spicedb/blob/main/docs/langgraph-guide.md) in the repository
-
-## 4. Permission Check Tools
-
-For agentic workflows where an AI agent makes decisions based on permissions, the library provides permission-checking tools that can be used directly by agents or invoked programmatically as part of application logic.
-
-These tools allow agents to reason about who can do what before responding or taking action.
-
-#### SpiceDBPermissionTool
-
-Use this tool to check whether a subject has a specific permission on a single resource.
-
-```python
-from langchain_spicedb import SpiceDBPermissionTool
-
-tool = SpiceDBPermissionTool(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    subject_type="user",
-    resource_type="article",
+result = await app.ainvoke(
+    {"question": "What are we working on?", "zedtoken": written.written_at.token},
+    context={"subject_id": "bob"},
 )
-
-result = await tool.ainvoke({
-    "subject_id": "alice",
-    "resource_id": "123",
-    "permission": "view"
-})
-# Returns: "true" or "false"
 ```
 
-#### SpiceDBBulkPermissionTool
+`auth_results` holds the same metrics as `return_metrics=True`.
+The nodes are async, so run the graph with `ainvoke` or `astream`.
 
-Same as `SpiceDBPermissionTool` but check permissions for multiple resources at once:
-
-```python
-from langchain_spicedb import SpiceDBBulkPermissionTool
-
-tool = SpiceDBBulkPermissionTool(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    subject_type="user",
-    resource_type="article",
-)
-
-result = await tool.ainvoke({
-    "subject_id": "tim",
-    "resource_ids": "123,456,789",
-    "permission": "view"
-})
-# Returns: "tim can access: 123, 456" or "tim cannot access any..."
-```
-
-When used with LangChain agents, these tools allow the agent to dynamically check permissions as part of its reasoning process, enabling authorization-aware responses and workflows.
-Typical use cases include:
-
-Building autonomous agents that must check permissions at runtime
-
-- Making permission checks part of decision-making or tool selection
-- Explaining why access is allowed or denied in user-facing responses
-- This approach ensures that authorization logic remains centralized in SpiceDB while still being accessible to AI-driven workflows.
-
-In agentic workflows, permission tools can be registered as agent tools, allowing the agent to dynamically check authorization before responding or taking action.
+`create_lookup_resources_node` pre-filters instead.
+It does the retrieval itself, so it replaces your retrieve node:
 
 ```python
-from langchain.agents import create_react_agent, AgentExecutor
-from langchain_openai import ChatOpenAI
-from langchain_spicedb import SpiceDBPermissionTool
+from langchain_spicedb import create_lookup_resources_node
 
-llm = ChatOpenAI(model="gpt-4o-mini")
-
-permission_tool = SpiceDBPermissionTool(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    subject_type="user",
-    resource_type="article",
-)
-
-tools = [permission_tool]
-
-agent = create_agent(
-    llm=llm,
-    tools=tools,
-    system_prompt=(
-        "You are a helpful assistant. "
-        "Before providing information about a resource, "
-        "check whether the user has the required permission."
+graph = StateGraph(RAGAuthState)
+graph.add_node(
+    "retrieve_authorized",
+    create_lookup_resources_node(
+        vector_store=vector_store,
+        filter_factory=lambda ids: {"filter": lambda doc: doc.metadata["article_id"] in ids},
+        resource_id_key="article_id",
+        spicedb_endpoint="localhost:50051",
+        spicedb_token="somerandomkeyhere",
+        resource_type="article",
+        k=4,
     ),
 )
-
-result = await agent.ainvoke(
-        {"messages": [{"role": "user", "content": "Can user tim view article 123?"}]}
-    )
-    print(f"\nAgent Response:\n{result['messages'][-1].content}")
+graph.add_node("generate", generate)
+graph.set_entry_point("retrieve_authorized")
+graph.add_edge("retrieve_authorized", "generate")
+graph.add_edge("generate", END)
 ```
 
-## Document Metadata Requirements
+`RAGAuthState` is a `TypedDict` with the keys the nodes use.
+Extend it when your graph needs more.
+LangGraph drops input keys a state doesn't declare, so a state of your own must declare `zedtoken` and, if you want the metrics, `auth_results`.
 
-This technique of post=filter authorization requires each document in your vector store to include a resource identifier in its metadata.
-This identifier maps the document to its corresponding resource in SpiceDB.
+If the filter removes everything, `generate` gets empty context, and some models answer from what they already know.
+Route to a node that says nothing was found instead.
+The [LangGraph guide](https://github.com/authzed/langchain-spicedb/blob/main/docs/langgraph-guide.md) shows how, along with custom state and key names.
+
+## Agents
+
+Sometimes the question isn't "which documents can bob read?" but "is bob allowed to do this?".
+`SpiceDBPermissionTool` checks one resource and `SpiceDBBulkPermissionTool` checks several.
+`create_agent` comes from the separate `langchain` package.
+
+```python
+from langchain.agents import create_agent
+from langchain_spicedb import SpiceDBPermissionTool
+
+check = SpiceDBPermissionTool(
+    spicedb_endpoint="localhost:50051",
+    spicedb_token="somerandomkeyhere",
+    resource_type="article",
+)
+agent = create_agent(llm, [check])
+
+await agent.ainvoke(
+    {"messages": [{"role": "user", "content": "Can I view the salaries article?"}]},
+    config={"configurable": {"subject_id": "bob"}},
+)
+```
+
+The model picks the resource and the permission.
+It does _not_ pick the user: the tools leave `subject_id` out of the schema the model sees.
+
+`SpiceDBPermissionTool` answers `"true"` or `"false"`.
+`SpiceDBBulkPermissionTool` takes comma-separated IDs and answers `"The user can access: 123, 456"` or `"The user cannot access any of the requested resources"`.
+If SpiceDB rejects what the model asked for, such as a permission your schema lacks, the model gets an error result naming its own arguments and can try again.
+
+## Document Metadata
+
+Each chunk's resource ID lives in its metadata, under `resource_id_key`:
 
 ```python
 from langchain_core.documents import Document
 
-# Document with required metadata
-doc = Document(
-    page_content="SpiceDB is an open-source permissions database...",
-    metadata={
-        "doc_id": "123",  # Resource identifier
-        "title": "SpiceDB Introduction",
-        "author": "alice"
-    }
+Document(
+    page_content="Q3 roadmap: ship the agent SDK.",
+    metadata={"article_id": "roadmap", "title": "Q3 roadmap"},
 )
 ```
 
-When configuring SpiceDB components, the `resource_id_key` parameter specifies which metadata field contains the resource ID:
+With `resource_id_key="article_id"`, the library checks `article:roadmap`.
 
-```python
-auth_filter = SpiceDBAuthFilter(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    resource_type="document",
-    resource_id_key="123",  # Matches metadata key
-)
-```
+- Chunks of one document should share its ID. Each ID is checked once, and every chunk of an authorized document is kept.
+- A chunk without the key is dropped.
+- IDs follow SpiceDB's rules: letters, digits and `/ _ | - = +`. An ID like `"article 123"` or `"report.pdf"` makes SpiceDB reject the request.
 
-The library checks permissions for `document:123` when evaluating this document.
-If `resource_id_key` doesn't match a field in the document's metadata, that document will be filtered out.
+## The User Comes From Your Server, Never the Prompt
 
-<Callout type="warning">
-  Ensure all documents in your vector store include the resource ID field. Documents missing this
-  field will be silently excluded from results, which can lead to incomplete answers without
-  explicit errors.
+Every component takes `subject_id` from the first of these that has one:
+
+1. The user LangGraph Server authenticated, if you've added a custom auth handler. When it's there, nothing else counts.
+2. The run's `context=`.
+3. `config["configurable"]`.
+4. The constructor's `subject_id` (chains, retrievers and tools only).
+
+The components never read the user from tool arguments or graph state.
+The model writes tool arguments, and any node can write graph state, including one that runs model output.
+On LangGraph Server, so can whoever calls the API.
+A `subject_id` the nodes find only in graph state raises a `ValueError`.
+
+You still have to fill it in from your authenticated session, not from anything a user typed.
+On LangGraph Server, `context` and `configurable` also arrive with the request, so add a custom auth handler that returns your SpiceDB user ID as its `identity`.
+
+<Callout type="info">
+  Use an ID that never changes, such as your identity provider's `sub` claim. Email addresses
+  change, and SpiceDB doesn't allow `@` in IDs, so a check for `alice@example.com` fails with
+  `INVALID_ARGUMENT`.
 </Callout>
 
-## Authorization Metrics
+## Fresh Permissions Need a ZedToken
 
-Understanding how authorization affects your RAG pipeline is crucial for debugging and optimization.
-All components provide detailed metrics about the authorization process.
+SpiceDB answers most reads from a snapshot that can be a few seconds old (`minimize_latency`).
+Right after you share a document, a check may not see the share yet.
+Right after you revoke access, the user can still read the document for a few seconds.
 
-### LangChain Components
-
-Enable metrics by setting `return_metrics=True`:
+A [ZedToken](/spicedb/concepts/consistency#zedtokens) fixes that.
+Every write returns one, and passing it with the next request tells SpiceDB to answer from data at least that fresh (`at_least_as_fresh`), still using its cache:
 
 ```python
-from langchain_spicedb import SpiceDBAuthFilter
+written = spicedb.WriteRelationships(WriteRelationshipsRequest(updates=updates))
+zedtoken = written.written_at.token  # store it with the user or the resource
 
-auth_filter = SpiceDBAuthFilter(
-    spicedb_endpoint="localhost:50051",
-    spicedb_token="sometoken",
-    resource_type="document",
-    resource_id_key="doc_id",
-    subject_id="user:alice",
-    return_metrics=True
+# Chains, retrievers and tools read it from config (or the LangGraph run's context)
+chain.invoke(
+    "What are we working on?",
+    config={"configurable": {"subject_id": "alice", "zedtoken": zedtoken}},
 )
 
-result = await auth_filter.ainvoke(documents)
-
-# Access metrics
-print(f"Documents retrieved: {result.total_retrieved}")
-print(f"Documents authorized: {result.total_authorized}")
-print(f"Authorization rate: {result.authorization_rate:.1%}")
-print(f"Denied documents: {result.denied_resource_ids}")
-print(f"Check latency: {result.check_latency_ms}ms")
+# LangGraph nodes also read it from state
+await app.ainvoke({"question": "...", "zedtoken": zedtoken}, context={"subject_id": "alice"})
 ```
 
-### LangGraph Components
+In graph state, pass the token as a string: a checkpointer can't save the `ZedToken` object.
 
-Metrics are automatically included in the graph state under the `auth_results` key:
+Every component also takes `consistency`:
 
-```python
-result = await app.ainvoke({
-    "question": "What is SpiceDB?",
-    "subject_id": "user:alice",
-})
+- `"minimize_latency"`, the default, uses a ZedToken when you pass one.
+- `"at_least_as_fresh"` makes the token mandatory. A call without one raises `MissingZedTokenError` before anything is sent, so a forgotten token shows up in your tests rather than as a stale answer.
+- `"fully_consistent"` always reads the latest data and skips SpiceDB's cache, so save it for low-traffic or audit paths.
 
-# Access metrics from state
-auth_metrics = result["auth_results"]
-print(f"Total retrieved: {auth_metrics['total_retrieved']}")
-print(f"Total authorized: {auth_metrics['total_authorized']}")
-print(f"Authorization rate: {auth_metrics['authorization_rate']:.1%}")
-print(f"Denied IDs: {auth_metrics['denied_resource_ids']}")
-print(f"Latency: {auth_metrics['check_latency_ms']}ms")
-```
+Results report the revision they were read at: `checked_at` from post-filtering and `looked_up_at` from `create_lookup_resources_node`.
+Log it, and you can tell which permissions an answer was based on.
+The [consistency docs](/spicedb/concepts/consistency) explain the modes in full.
 
-**What these metrics tell you:**
+## Fail Closed
 
-- **Authorization rate**: Percentage of retrieved documents the user can access. Low rates suggest over-fetching from your vector store.
-- **Denied resource IDs**: Specific documents filtered out. Useful for debugging permission issues.
-- **Check latency**: Time spent on authorization. Helps identify performance bottlenecks.
-- **Total counts**: Raw numbers for monitoring and alerting.
+The library never treats an error as access:
 
-Monitor these metrics to optimize your retrieval strategy and ensure authorization performance meets your requirements.
+- SpiceDB errors, such as an unreachable server or a wrong token, are raised as `grpc.RpcError`, never swallowed.
+- If SpiceDB can't evaluate a check, say for a permission that doesn't exist, you get a `PermissionCheckError`, not a silent "denied".
+- If SpiceDB can't read at your ZedToken, you get a `ZedTokenError`, a `PermissionCheckError` subclass that names the token.
+- The SpiceDB token is kept as a `SecretStr`, out of logs, `repr()` and serialized chains.
 
-## Production Deployment
-
-When deploying to production, configure your SpiceDB client for security and reliability:
-
-```python
-from authzed.api.v1 import Client
-
-# Production client configuration
-spicedb_client = Client(
-    "spicedb.production.example.com:443",
-    "your-production-token",
-    cert_path="/path/to/ca-cert.pem",  # TLS certificate
-    timeout_seconds=5.0,                # Request timeout
-)
-```
-
-### Vector Store Compatibility
-
-The library works with any vector store that implements the LangChain retriever interface.
-Authorization is applied after retrieval, making your choice of vector store independent of authorization behavior.
-
-**Compatible vector stores include:**
-
-- [Pinecone](https://python.langchain.com/docs/integrations/vectorstores/pinecone)
-- [FAISS](https://docs.langchain.com/oss/python/integrations/vectorstores)
-- [Weaviate](https://python.langchain.com/docs/integrations/vectorstores/weaviate)
-- [Chroma](https://python.langchain.com/docs/integrations/vectorstores/chroma)
-- [Qdrant](https://python.langchain.com/docs/integrations/vectorstores/qdrant)
-- Any other LangChain-compatible vector store
-
-This flexibility allows you to choose the best vector store for your use case without compromising authorization capabilities.
-
-### Error Handling
+The agent tools are the one exception, as [Agents](#agents) describes.
 
 <Callout type="warning">
-  Never fall back to unfiltered results when authorization fails. This creates a path for
-  information leakage during system outages. Instead, return an error to the user or empty results
-  with an explanation.
+  Never fall back to unfiltered results when authorization fails. That turns every outage into a
+  leak. Tell the user you couldn't check access instead.
 </Callout>
 
 ```python
-from langchain_spicedb import SpiceDBAuthFilter
-from authzed.api.v1 import AuthzedError
+import grpc
+from langchain_spicedb import PermissionCheckError
 
 try:
-    result = await auth_filter.ainvoke(documents)
-except AuthzedError as e:
-    # Handle SpiceDB connectivity or permission errors
-    logger.error(f"Authorization failed: {e}")
-    # Fail closed: don't return unauthorized documents
-    result = []
+    answer = await rag.ainvoke(question, config={"configurable": {"subject_id": user_id}})
+except (grpc.RpcError, PermissionCheckError):
+    answer = "I couldn't check what you have access to. Try again in a moment."
 ```
 
-### Post-Filter vs Metadata Filtering
+## Production Checklist
 
-Some vector stores support metadata filtering (e.g., adding a `user_id` field to each document).
-This approach has significant limitations:
-
-**Metadata filtering challenges:**
-
-- Requires duplicating authorization logic in your vector store
-- Cannot express relationship-based permissions (team membership, hierarchies)
-- Difficult to maintain with complex permission models
-- No audit trail of authorization decisions
-- Requires re-indexing when permissions change
-
-### Debug Logging
-
-Enable debug logging to troubleshoot authorization issues:
+- Connect over TLS with `use_tls=True`. With `use_tls=False`, the token travels in plaintext, which is fine on localhost or a private network and nowhere else.
+- The library doesn't read environment variables, so pass `spicedb_endpoint` and `spicedb_token` from your own configuration.
+- SpiceDB calls wait indefinitely unless you pass `timeout=` (seconds), so a stalled SpiceDB hangs the request.
+- Calls that fail with `UNAVAILABLE` or `RESOURCE_EXHAUSTED`, which usually pass on their own while SpiceDB restarts or sheds load, are tried up to 4 times. Set `max_attempts` to change that; `timeout` covers all the attempts.
+- Caveat context isn't supported yet, so access that depends on a caveat counts as no access.
 
 ```python
-import logging
+import os
 
-logging.basicConfig(level=logging.DEBUG)
-logger = logging.getLogger("langchain_spicedb")
-logger.setLevel(logging.DEBUG)
+from pydantic import SecretStr
+
+from langchain_spicedb import SpiceDBAuthFilter
+
+auth = SpiceDBAuthFilter(
+    spicedb_endpoint=os.environ["SPICEDB_ENDPOINT"],
+    spicedb_token=SecretStr(os.environ["SPICEDB_TOKEN"]),
+    use_tls=True,
+    timeout=5,
+    resource_type="article",
+    resource_id_key="article_id",
+)
 ```
 
-Debug logs include:
+## Upgrading From 0.2
 
-- Authorization requests and responses
-- Document filtering decisions
-- Performance metrics
-- Detailed error information
+The changes in 0.3 you're most likely to hit:
+
+- The agent tools and the LangGraph nodes no longer take the user from tool arguments or graph state. Pass it in `config={"configurable": {"subject_id": ...}}`, or for a graph, `context={"subject_id": ...}`.
+- The post-filter nodes no longer accept `auth_config` in state. Build one node per kind of check.
+- Post-filtering raises `PermissionCheckError` when SpiceDB can't evaluate a resource, instead of treating it as denied.
+- The pre-filter components drop results whose `resource_id_key` isn't an ID SpiceDB returned. Set it if your chunks use another key.
+- Python 3.11+, `langchain-core` 1.0+ and `pydantic` 2.9+ are required.
+
+Coming from 0.1? In 0.2, `SpiceDBRetriever` was replaced by `SpiceDBAuthFilter`, and `create_auth_node` was renamed `create_check_permissions_node`.
+The [changelog](https://github.com/authzed/langchain-spicedb/blob/main/CHANGELOG.md) has the full migration table.
 
 ## Next Steps
 
-- [LangChain Documentation](https://python.langchain.com/) - Official LangChain docs
-- Check out the [library repository](https://github.com/authzed/langchain-spicedb) for examples and source code
-- [PyPi page](https://pypi.org/project/langchain-spicedb/) for `langchain-spicedb` library
+- [Configuration reference](https://github.com/authzed/langchain-spicedb/blob/main/docs/configuration.md): every setting, results, errors and troubleshooting
+- [LangGraph guide](https://github.com/authzed/langchain-spicedb/blob/main/docs/langgraph-guide.md): both nodes, custom state and routing
+- [Examples](https://github.com/authzed/langchain-spicedb/tree/main/examples): a runnable script for every component
+- [Agentic RAG with fine-grained authorization](https://github.com/authzed/examples/tree/main/agentic-rag-authorization): a production-like app built on the library
+- [langchain-spicedb on PyPI](https://pypi.org/project/langchain-spicedb/)
