@@ -19,14 +19,14 @@ and SpiceDB and combining the queries into a response.
 
 Broadly speaking, there are three ways to do this:
 
-- filtering with [`LookupResources`]
-- checking with [`CheckBulkPermissions`]
+- pre-filtering with [`LookupResources`]: ask SpiceDB which resources the user can access, then query your database for only those
+- post-filtering with [`CheckBulkPermissions`]: query your database first, then check each candidate result and drop the ones the user can't access
 - using [Authzed Materialize] to create a denormalized local view of a user's permissions.
 
 Which one you choose will depend on whether the set of accessible resources is much larger than a page of results returned by
 your API, in addition to the overall size of your data.
 
-## Filtering with LookupResources
+## Pre-filtering with LookupResources
 
 If the number of resources that a user has access to is small (e.g. less than 10,000 resources), you can use the [`LookupResources`] API to get the full
 list of resources for which a user has a particular permission, and then use that as a filtering clause in your database
@@ -48,7 +48,7 @@ This is the simplest approach from a bookkeeping perspective and is a good place
 It should be noted that [`LookupResources`] can get slow quickly: with a sufficiently large relation dataset,
 a sufficiently complex schema, or a sufficiently large set of accessible results, you'll need to take a different approach.
 
-## Checking with CheckBulkPermissions
+## Post-filtering with CheckBulkPermissions
 
 If the number of resources that a user has access to is sufficiently large and [`LookupResources`] can't satisfy the use case
 anymore, another approach is to fetch a page of resources from your database, and then call [`CheckBulkPermissions`] on those resources to determine which of them are accessible to the user.
