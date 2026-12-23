@@ -65,7 +65,9 @@ export default withNextra({
       // In December 2026 the Jupyter-notebook tutorials (ai-agent-authorization)
       // and the Weaviate agentic-rag tutorial were retired in favor of the Qdrant
       // tutorial at secure-rag-pipelines, so every retired URL, old Ops ones
-      // included, points straight at it with no redirect chain.
+      // included, points straight at it with no redirect chain. The Pinecone
+      // integration page was folded into the Pinecone section of Protecting
+      // RAG Pipelines, alongside the other vector databases.
       {
         source: "/spicedb/ops/ai-agent-authorization",
         destination: "/spicedb/tutorials/secure-rag-pipelines",
@@ -89,6 +91,11 @@ export default withNextra({
       {
         source: "/spicedb/tutorials/ai-agent-authorization",
         destination: "/spicedb/tutorials/secure-rag-pipelines",
+        permanent: true,
+      },
+      {
+        source: "/spicedb/integrations/pinecone",
+        destination: "/spicedb/modeling/protecting-rag-pipelines#pinecone",
         permanent: true,
       },
       // /spicedb/getting-started, /authzed/guides, and /materialize/getting-started
