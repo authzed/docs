@@ -117,6 +117,7 @@ from authzed.api.v1 import (
 )
 
 HAS_PERMISSION = 2  # PERMISSIONSHIP_HAS_PERMISSION
+LOOKUP_HAS_PERMISSION = 1  # LOOKUP_PERMISSIONSHIP_HAS_PERMISSION
 
 
 def lookup_allowed_ids(client, user_id: str) -> list[str]:
@@ -131,7 +132,12 @@ def lookup_allowed_ids(client, user_id: str) -> list[str]:
             resource_object_type="document",
         )
     )
-    return [resp.resource_object_id for resp in responses]
+    # Skip conditional results: they need caveat context SpiceDB wasn't given.
+    return [
+        resp.resource_object_id
+        for resp in responses
+        if resp.permissionship == LOOKUP_HAS_PERMISSION
+    ]
 
 
 def filter_authorized(client, user_id: str, doc_ids: list[str]) -> list[str]:
@@ -159,7 +165,9 @@ def filter_authorized(client, user_id: str, doc_ids: list[str]) -> list[str]:
 ```
 
 `client` is an `authzed.api.v1.Client` connected to your SpiceDB.
-`filter_authorized` keeps only results SpiceDB answered with `HAS_PERMISSION`, so an item SpiceDB couldn't check counts as denied.
+Both functions keep only definite answers.
+`lookup_allowed_ids` drops results whose `permissionship` is conditional, which happens when a [caveat](/spicedb/concepts/caveats) needs context SpiceDB wasn't given.
+`filter_authorized` treats anything other than `HAS_PERMISSION` as denied, including an item SpiceDB couldn't check.
 If either call fails, stop: don't fall back to unfiltered results.
 
 When `lookup_allowed_ids` returns an empty list, the user can view nothing.
@@ -264,7 +272,7 @@ Milvus doesn't limit the `in` list itself; the request as a whole is capped by t
 
 ### Weaviate
 
-`collection` is a Weaviate v4 collection, and `doc_id` is a `text` property:
+`collection` is a Weaviate v4 collection, and `doc_id` is a `text` property created with `field` tokenization (`Property(name="doc_id", data_type=DataType.TEXT, tokenization=Tokenization.FIELD)`), so each ID only matches as a whole:
 
 ```python
 from weaviate.classes.query import Filter
@@ -280,6 +288,7 @@ def search_allowed(collection, query_vector: list[float], allowed_ids: list[str]
     ).objects
 ```
 
+With the default `word` tokenization, Weaviate splits IDs on punctuation, so an allowed `engineering-guide-006` also matches `engineering-guide-006-draft` and lets through a document the user can't view.
 See [Filters](https://docs.weaviate.io/weaviate/search/filters) in the Weaviate docs.
 
 ## Using LangChain

@@ -56,9 +56,9 @@ The pipeline is a LangGraph state machine in `agentic_rag/graph.py`, with Qdrant
 ### The Adaptive Pipeline (max_attempts > 1)
 
 Set `max_attempts` above 1 and the agent gets a reason-and-retry loop.
-When authorization comes up empty, instead of giving up it routes to the reasoning node (`agentic_rag/nodes/reasoning_node.py`), which sees how many documents were retrieved, authorized, and denied, decides what to try differently, and loops back to retrieval.
-The authorization check still runs on every attempt.
-The agent gets to adapt its search strategy, never its permissions.
+When authorization comes up empty, instead of giving up it routes to the reasoning node (`agentic_rag/nodes/reasoning_node.py`), which sees how many documents were retrieved, authorized, and denied, records what it would try differently, and loops back to retrieval.
+In the workshop the retry reruns the same search, so the reasoning node is where you'd plug in your own retry strategy.
+Whatever the agent decides, the authorization check runs on every attempt.
 
 ```python
 workflow.add_node("prefilter", prefilter_node)  # ALWAYS runs (no-op in post mode)
@@ -243,7 +243,6 @@ This architecture establishes clear trust boundaries:
 ```text
 Untrusted (LLM-Controlled):
 ├─ Query interpretation
-├─ Retrieval strategy selection
 ├─ Reasoning about failures
 └─ Answer generation
 
@@ -390,7 +389,7 @@ from ..grpc_helpers import get_spicedb_client
 
 logger = get_logger("nodes.authorization")
 
-HAS_PERMISSION = 2  # LOOKUP_PERMISSIONSHIP_HAS_PERMISSION
+HAS_PERMISSION = 2  # CheckPermissionResponse.PERMISSIONSHIP_HAS_PERMISSION
 
 
 async def authorization_node(state: AgenticRAGState) -> dict:
@@ -840,7 +839,7 @@ Step 8: Generation Node (no attempts left)
   and no authorization context is provided to access additional information."
 ```
 
-The retry changed the strategy, not the permissions, so the second attempt was denied exactly like the first.
+The reasoning node's suggestion doesn't change the search in this workshop, so the second attempt retrieved and denied the same five documents.
 Bob gets an answer that says it can't help, and the authorization node never let an engineering document reach the model.
 
 ### Contrast: Pre-Filtering for Dana

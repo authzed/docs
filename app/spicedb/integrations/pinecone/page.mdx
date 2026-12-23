@@ -38,6 +38,8 @@ You first ask SpiceDB "which documents can this user access?" and then retrieve 
 ```python
 from authzed.api.v1 import LookupResourcesRequest, ObjectReference, SubjectReference
 
+LOOKUP_HAS_PERMISSION = 1  # LOOKUP_PERMISSIONSHIP_HAS_PERMISSION
+
 
 def pinecone_prefilter_query(
     spicedb, index, user_id: str, query_embedding: list[float], top_k: int = 10
@@ -53,7 +55,12 @@ def pinecone_prefilter_query(
             subject=subject,
         )
     )
-    authorized_doc_ids = [r.resource_object_id for r in response]
+    # Skip conditional results: they need caveat context SpiceDB wasn't given.
+    authorized_doc_ids = [
+        r.resource_object_id
+        for r in response
+        if r.permissionship == LOOKUP_HAS_PERMISSION
+    ]
     if not authorized_doc_ids:
         return []  # the user can view nothing, so don't search at all
 
