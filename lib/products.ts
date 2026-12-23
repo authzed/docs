@@ -87,6 +87,7 @@ const PAGE_AVAILABILITY: Record<string, Availability | null> = {
   "/authzed/guides/cloud": { available: ["cloud"] },
   "/authzed/guides/postgres-fdw": { available: ["cloud", "dedicated"] },
   "/authzed/guides/setting-up-private-networking": DEDICATED,
+  "/authzed/guides/setting-up-audit-logging": MANAGED,
   "/authzed/guides/picking-a-product": null,
   "/authzed/api/http-api": MANAGED,
   "/spicedb/getting-started/discovering-spicedb": null,
