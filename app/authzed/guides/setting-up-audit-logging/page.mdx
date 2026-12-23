@@ -1,0 +1,381 @@
+---
+title: "Setting up Audit Logging"
+description: "Step-by-step guide to configuring AuthZed Audit Logging with AWS Kinesis, Firehose, S3, Google Cloud Storage and Azure Blob Storage."
+---
+
+import { Callout, Steps, Tabs } from "nextra/components";
+
+# Setting up Audit Logging
+
+This guide walks through setting up [Audit Logging] for each log sink.
+Every log sink takes the same two steps: prepare the sink in your cloud account, then configure it in your AuthZed product.
+
+[Audit Logging]: ../concepts/audit-logging
+
+In Cloud and Dedicated, the dashboard offers the log sinks of the cloud provider the permissions system is deployed on.
+For SpiceDB Enterprise, each log sink lists the flags it needs. The [SpiceDB Enterprise reference](../concepts/audit-logging#self-hosted) lists every audit logging flag.
+
+<Callout type="info">
+  We're exploring additional log sinks. Please reach out to your success team with any requests.
+</Callout>
+
+## AWS
+
+All AWS log sinks ([Kinesis], [Kinesis Firehose] and [S3]) deliver logs using an IAM role in your AWS account.
+For Cloud and Dedicated, AuthZed assumes that role to write to the sink.
+
+[Kinesis]: https://aws.amazon.com/kinesis
+[Kinesis Firehose]: https://docs.aws.amazon.com/firehose/latest/dev/what-is-this-service.html
+[S3]: https://aws.amazon.com/s3
+
+### Kinesis and Kinesis Firehose
+
+Each audit event is sent as a record to the Kinesis stream or Firehose delivery stream.
+
+<Steps>
+
+#### Create the stream [#kinesis-create]
+
+Create the Kinesis stream or Firehose delivery stream in your AWS account.
+
+#### Create the IAM role [#kinesis-role]
+
+Create an IAM role in your AWS account and give it permission to write to the stream.
+This is an example policy for a Firehose delivery stream:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AuthZedAuditLog",
+      "Effect": "Allow",
+      "Action": ["firehose:PutRecord", "firehose:PutRecordBatch"],
+      "Resource": "EXAMPLE_FIREHOSE_ARN"
+    }
+  ]
+}
+```
+
+For a Kinesis stream, grant `kinesis:PutRecord` and `kinesis:PutRecords` on the stream ARN instead.
+
+#### Allow AuthZed to assume the role [#kinesis-trust]
+
+For Cloud and Dedicated, add a trust policy to the role that allows the AuthZed AWS account to assume it.
+Skip this step for SpiceDB Enterprise.
+
+To find the AuthZed AWS account ID, navigate to the Permissions System's settings page,
+find the Audit Log settings, and choose an AWS log sink.
+The account ID is displayed below the form.
+
+An external ID is optional but recommended. Choose any value of 2 to 64 characters,
+put it in the trust policy, and enter the same value in the Audit Log settings.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::EXAMPLE_AUTHZED_ACCOUNT_ID:root"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "EXAMPLE_EXTERNAL_ID"
+        }
+      }
+    }
+  ]
+}
+```
+
+#### Configure AuthZed [#kinesis-configure]
+
+<Tabs items={["Cloud and Dedicated", "SpiceDB Enterprise"]} storageKey="audit-log-product">
+<Tabs.Tab>
+
+In the Audit Log settings, choose **AWS Kinesis** or **AWS Firehose** and provide:
+
+- the stream name
+- the ARN of the IAM role (e.g. `arn:aws:iam::<your-account-id>:role/<role-name>`)
+- the external ID, if the trust policy uses one
+- the AWS region of the stream
+
+</Tabs.Tab>
+<Tabs.Tab>
+
+Set the following flags on `spicedb serve`:
+
+```bash
+--extender-enabled authzed-audit
+--extender-audit-target-type aws-kinesis
+--extender-audit-stream-name EXAMPLE_STREAM_NAME
+--extender-audit-target-configuration "awsRegion=us-east-1,assumeAWSRoleARN=arn:aws:iam::EXAMPLE_ACCOUNT_ID:role/EXAMPLE_ROLE_NAME,externalID=EXAMPLE_EXTERNAL_ID"
+```
+
+- `--extender-audit-target-type` is `aws-kinesis` for a Kinesis stream, or `aws-firehose` for a Firehose delivery stream.
+- `--extender-audit-stream-name` is the stream name.
+- `awsRegion` is the AWS region of the stream.
+- `assumeAWSRoleARN` is the IAM role SpiceDB assumes to write to the stream.
+- `externalID` is the external ID to pass when assuming the role. Leave it out if the role's trust policy has none.
+
+`assumeAWSRoleARN` and `externalID` are optional.
+Without them, SpiceDB uses the [default AWS credential chain](https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html), such as IAM Roles for Service Accounts on EKS.
+
+</Tabs.Tab>
+</Tabs>
+
+</Steps>
+
+### S3
+
+Each batch of events is written as a new object containing a JSON array of audit events.
+Objects are written to the root of the bucket.
+
+<Steps>
+
+#### Create the bucket [#s3-create]
+
+Create the S3 bucket in your AWS account.
+
+#### Create the IAM role [#s3-role]
+
+Create an IAM role in your AWS account and give it permission to write objects to the bucket:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AuthZedAuditLog",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject"],
+      "Resource": "arn:aws:s3:::EXAMPLE_BUCKET_NAME/*"
+    }
+  ]
+}
+```
+
+#### Allow AuthZed to assume the role [#s3-trust]
+
+For Cloud and Dedicated, add a trust policy to the role that allows the AuthZed AWS account to assume it.
+Skip this step for SpiceDB Enterprise.
+
+To find the AuthZed AWS account ID, navigate to the Permissions System's settings page,
+find the Audit Log settings, and choose an AWS log sink.
+The account ID is displayed below the form.
+
+An external ID is optional but recommended. Choose any value of 2 to 64 characters,
+put it in the trust policy, and enter the same value in the Audit Log settings.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::EXAMPLE_AUTHZED_ACCOUNT_ID:root"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "EXAMPLE_EXTERNAL_ID"
+        }
+      }
+    }
+  ]
+}
+```
+
+#### Configure AuthZed [#s3-configure]
+
+<Tabs items={["Cloud and Dedicated", "SpiceDB Enterprise"]} storageKey="audit-log-product">
+<Tabs.Tab>
+
+In the Audit Log settings, choose **AWS S3** and provide:
+
+- the name of the S3 bucket
+- the ARN of the IAM role (e.g. `arn:aws:iam::<your-account-id>:role/<role-name>`)
+- the external ID, if the trust policy uses one
+- the AWS region of the bucket
+
+Shortly after audit logging is enabled, objects should begin to appear in the bucket.
+
+</Tabs.Tab>
+<Tabs.Tab>
+
+Set the following flags on `spicedb serve`:
+
+```bash
+--extender-enabled authzed-audit
+--extender-audit-stream-version v2
+--extender-audit-target-type aws-s3
+--extender-audit-stream-name EXAMPLE_BUCKET_NAME
+--extender-audit-target-configuration "awsRegion=us-east-1,assumeAWSRoleARN=arn:aws:iam::EXAMPLE_ACCOUNT_ID:role/EXAMPLE_ROLE_NAME,externalID=EXAMPLE_EXTERNAL_ID"
+```
+
+- `--extender-audit-stream-version v2` is required for S3.
+- `--extender-audit-stream-name` is the bucket name.
+- `awsRegion` is the AWS region of the bucket.
+- `assumeAWSRoleARN` is the IAM role SpiceDB assumes to write to the bucket.
+- `externalID` is the external ID to pass when assuming the role. Leave it out if the role's trust policy has none.
+
+`assumeAWSRoleARN` and `externalID` are optional.
+Without them, SpiceDB uses the [default AWS credential chain](https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html), such as IAM Roles for Service Accounts on EKS.
+
+</Tabs.Tab>
+</Tabs>
+
+</Steps>
+
+## Google Cloud Storage
+
+[Google Cloud Storage] delivers logs to a bucket.
+Each batch of events is written as a new object containing a JSON array of audit events.
+
+[Google Cloud Storage]: https://cloud.google.com/storage/docs/introduction
+
+<Steps>
+
+### Create the bucket [#gcs-create]
+
+Create the Cloud Storage bucket in your GCP project.
+
+### Grant Storage Object Admin [#gcs-grant]
+
+Grant the **Storage Object Admin** role on the bucket to the service account that SpiceDB runs as.
+For Cloud and Dedicated, the AuthZed service account is displayed in the Audit Log settings when you choose **GCP Cloud Storage**.
+
+### Configure AuthZed [#gcs-configure]
+
+<Tabs items={["Cloud and Dedicated", "SpiceDB Enterprise"]} storageKey="audit-log-product">
+<Tabs.Tab>
+
+In the Audit Log settings, choose **GCP Cloud Storage** and provide the bucket name. The field is labelled **Stream name**.
+
+</Tabs.Tab>
+<Tabs.Tab>
+
+Set the following flags on `spicedb serve`:
+
+```bash
+--extender-enabled authzed-audit
+--extender-audit-stream-version v2
+--extender-audit-target-type gcp-cloud-storage
+--extender-audit-stream-name EXAMPLE_BUCKET_NAME
+```
+
+- `--extender-audit-stream-version v2` is required for Google Cloud Storage.
+- `--extender-audit-stream-name` is the bucket name.
+- Google Cloud Storage takes no target configuration.
+
+SpiceDB uses [Application Default Credentials] to write to the bucket.
+On GKE, use [Workload Identity Federation] to bind the SpiceDB Kubernetes service account to the Google service account.
+
+[Application Default Credentials]: https://cloud.google.com/docs/authentication/application-default-credentials
+[Workload Identity Federation]: https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity
+
+</Tabs.Tab>
+</Tabs>
+
+</Steps>
+
+## Azure Blob Storage
+
+[Azure Blob Storage] delivers logs to a container in an Azure storage account.
+Each batch of events is written as a new blob containing a JSON array of audit events.
+
+SpiceDB authenticates with a container [SAS token] that can only create and write blobs in that container.
+It never needs the storage account keys.
+
+[Azure Blob Storage]: https://learn.microsoft.com/en-us/azure/storage/blobs/storage-blobs-introduction
+[SAS token]: https://learn.microsoft.com/en-us/azure/storage/common/storage-sas-overview
+
+<Steps>
+
+### Create the container [#azure-create]
+
+Create the container before enabling audit logging.
+The SAS token only works on the container it was issued for, and it cannot create containers.
+
+```bash
+az storage container create \
+  --name spicedb-audit --account-name EXAMPLE_STORAGE_ACCOUNT --auth-mode login
+```
+
+### Create a stored access policy and SAS token [#azure-sas]
+
+Tie the SAS token to a [stored access policy] on the container.
+The policy sets the permissions and the expiry date, and deleting it revokes every token issued from it.
+The policy only needs the **Create** and **Write** permissions.
+
+```bash
+az storage container policy create \
+  --account-name EXAMPLE_STORAGE_ACCOUNT --account-key "$ACCOUNT_KEY" \
+  --container-name spicedb-audit --name spicedb-audit-write \
+  --permissions cw --expiry 2027-12-31T00:00Z
+
+az storage container generate-sas \
+  --account-name EXAMPLE_STORAGE_ACCOUNT --account-key "$ACCOUNT_KEY" \
+  --name spicedb-audit --policy-name spicedb-audit-write \
+  --https-only -o tsv
+```
+
+The account key is only used locally to sign the token.
+Shared key access must stay enabled on the storage account, because Azure signs SAS tokens with an account key.
+
+<Callout type="warning">
+  Audit logs stop being delivered when the policy expires. To rotate the token, create a second
+  policy, switch SpiceDB to a token issued from it, then delete the old policy.
+</Callout>
+
+[stored access policy]: https://learn.microsoft.com/en-us/rest/api/storageservices/define-stored-access-policy
+
+### Configure AuthZed [#azure-configure]
+
+<Tabs items={["Cloud and Dedicated", "SpiceDB Enterprise"]} storageKey="audit-log-product">
+<Tabs.Tab>
+
+In the Audit Log settings, choose **Azure Blob Storage** and provide:
+
+- the container name
+- the storage account name, not its URL (e.g. `mystorageaccount`)
+- the SAS token
+
+The SAS token is stored as a secret. It is never shown again after saving.
+To change other settings later, leave the SAS token field blank to keep the saved token.
+To rotate the token, paste the new one.
+
+If the storage account uses a firewall, allow traffic from your Dedicated permissions system.
+Reach out to your success team for the addresses to allow.
+
+</Tabs.Tab>
+<Tabs.Tab>
+
+Write the SAS token to a file, such as a mounted Kubernetes Secret.
+See [secrets in target configuration](../concepts/audit-logging#secrets-in-target-configuration).
+
+Set the following flags on `spicedb serve`:
+
+```bash
+--extender-enabled authzed-audit
+--extender-audit-stream-version v2
+--extender-audit-target-type azure-blob-storage
+--extender-audit-stream-name spicedb-audit
+--extender-audit-target-configuration "storageAccount=EXAMPLE_STORAGE_ACCOUNT,storageSASTokenFile=/etc/spicedb/audit/storageSASToken"
+```
+
+- `--extender-audit-stream-version v2` is required for Azure Blob Storage.
+- `--extender-audit-stream-name` is the container name. It must match the container the SAS token was issued for.
+- `storageAccount` is the storage account name, not its URL.
+- `storageSASTokenFile` is the path of a file that holds the SAS token. A leading `?` and surrounding whitespace are ignored.
+
+If the storage account uses a firewall, allow traffic from the network where SpiceDB runs.
+
+</Tabs.Tab>
+</Tabs>
+
+</Steps>

@@ -1,14 +1,38 @@
 ---
 title: "Audit Logging"
-description: "AuthZed functionality that publishes detailed logs of SpiceDB API operations to log sinks like AWS Kinesis, AWS S3, GCP Pub/Sub, etc."
+description: "AuthZed functionality that publishes detailed logs of SpiceDB API operations to log sinks like AWS Kinesis, AWS S3, Google Cloud Storage, Azure Blob Storage, etc."
 ---
 
-import { Callout, Tabs } from "nextra/components";
+import { Callout } from "nextra/components";
 
 # Audit Logging
 
-Audit Logging publishes logs of SpiceDB API operations to a log sink.
+Audit Logging publishes logs of SpiceDB API operations to a log sink that you own.
 It ships with AuthZed Cloud, Dedicated, and Enterprise; SpiceDB open source does not include it.
+
+## How it works
+
+SpiceDB records an event for each API request, batches the events, and delivers them to the configured log sink.
+Each permissions system delivers to one log sink.
+
+Setting up audit logging always takes two steps:
+
+1. Prepare the log sink in your cloud account, and give AuthZed permission to write to it.
+2. Point AuthZed at the log sink, in the dashboard for Cloud and Dedicated, or with flags for SpiceDB Enterprise.
+
+[Setting up Audit Logging](../guides/setting-up-audit-logging) walks through both steps for each log sink.
+
+### Available log sinks
+
+| Log sink                                                                        | Cloud and Dedicated          | SpiceDB Enterprise |
+| ------------------------------------------------------------------------------- | ---------------------------- | ------------------ |
+| [AWS Kinesis](../guides/setting-up-audit-logging#kinesis-and-kinesis-firehose)  | Permissions systems on AWS   | Yes                |
+| [AWS Firehose](../guides/setting-up-audit-logging#kinesis-and-kinesis-firehose) | Permissions systems on AWS   | Yes                |
+| [AWS S3](../guides/setting-up-audit-logging#s3)                                 | Permissions systems on AWS   | Yes                |
+| [Google Cloud Storage](../guides/setting-up-audit-logging#google-cloud-storage) | Permissions systems on GCP   | Yes                |
+| [Azure Blob Storage](../guides/setting-up-audit-logging#azure-blob-storage)     | Permissions systems on Azure | Yes                |
+
+In Cloud and Dedicated, the dashboard offers the log sinks of the cloud provider the permissions system is deployed on.
 
 ## Log Format
 
@@ -97,159 +121,7 @@ Logs contain the full details related to a request including:
 }
 ```
 
-## Log Sinks
-
-Log Sinks are the targets where logs will be shipped in order to be persisted.
-
-<Callout type="info">
-  **Info:**
-  We're exploring additional Log Sinks.
-
-Please reach out to your success team with any requests.
-
-</Callout>
-
-### AWS
-
-All AWS log sinks ([Kinesis], [Kinesis Firehose] and [S3]) deliver logs using an IAM role in the target AWS account.
-That role needs:
-
-1. A [trust policy](#aws-trust-policy) that allows AuthZed to assume it (Dedicated and Cloud only)
-2. A permissions policy that allows writing to the specific sink, as shown in the sections below
-
-[Kinesis]: https://aws.amazon.com/kinesis
-[Kinesis Firehose]: https://docs.aws.amazon.com/firehose/latest/dev/what-is-this-service.html
-[S3]: https://aws.amazon.com/s3
-
-#### Trust Policy (Dedicated & Cloud) [#aws-trust-policy]
-
-For Dedicated and Cloud customers, the role needs a trust policy which allows it to be assumed by the AuthZed account
-in order to deliver logs.
-The same trust policy applies to every AWS log sink.
-
-To find the AuthZed AWS account ID and the external ID, navigate to the Permission System's settings page,
-find the Audit Log settings, and choose an available log sink.
-Both values will be displayed in the configuration.
-
-This is an example trust policy that allows the AuthZed account to assume the role:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Principal": {
-        "AWS": "arn:aws:iam::EXAMPLE_AUTHZED_ACCOUNT_ID:root"
-      },
-      "Action": "sts:AssumeRole",
-      "Condition": {
-        "StringEquals": {
-          "sts:ExternalId": "EXAMPLE_EXTERNAL_ID"
-        }
-      }
-    }
-  ]
-}
-```
-
-#### Kinesis and Kinesis Firehose
-
-The role must have permission to write to the Kinesis stream or Firehose delivery stream.
-
-This is an example policy that grants the necessary permissions to write to a Firehose delivery stream:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "",
-      "Effect": "Allow",
-      "Action": ["firehose:PutRecord"],
-      "Resource": "EXAMPLE_FIREHOSE_ARN"
-    }
-  ]
-}
-```
-
-#### S3
-
-The role must have permission to write objects to the S3 bucket.
-
-This is an example policy that grants the necessary permissions to write to an S3 bucket:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "AuthZedAuditLog",
-      "Effect": "Allow",
-      "Action": ["s3:PutObject"],
-      "Resource": "arn:aws:s3:::EXAMPLE_BUCKET_NAME/*"
-    }
-  ]
-}
-```
-
-Once the role exists, provide the following in the Audit Log settings:
-
-- the name of the S3 bucket
-- the ARN of the IAM role (e.g. `arn:aws:iam::<your-account-id>:role/<role-name>`)
-- the AWS region of the bucket
-
-Audit log objects are written to the root of the bucket.
-Shortly after audit logging is enabled, objects should begin to appear in the bucket.
-
-### GCP Pub/Sub
-
-As a prerequisite to use [Pub/Sub] as a log sink, the **Storage Object Admin** role of the target GCP account
-must be granted to the service account being used by SpiceDB Enterprise.
-
-[Pub/Sub]: https://docs.cloud.google.com/pubsub/docs/overview
-
-#### Dedicated
-
-To find the Dedicated GCP service account ID, navigate to the Permission System's settings page, find the Audit Log settings,
-and choose an available log sink.
-The service account ID will be displayed in the configuration.
-
-## Configuration
-
-The process for setting up audit logging varies depending on the AuthZed product you're using.
-
-### Dedicated & Cloud
-
-Using the web dashboard, navigate to the Permission System's settings page to find the Audit Log settings.
-
-### SpiceDB Enterprise (self-hosted) [#self-hosted]
-
-<Callout type="warning">
-  **AuthZed Enterprise only.** The `--extender-audit-*` flags below are flags on `spicedb serve` in
-  the AuthZed-licensed SpiceDB Enterprise binary. They are not present in [SpiceDB open
-  source](/authzed/guides/picking-a-product#open-source), which has no audit logging.
-</Callout>
-
-Use the following command-line flags:
-
-| Flag                                               | Description                                                                                                                                                          | Default   |
-| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| `--extender-enabled`                               | must be set to `authzed-audit`                                                                                                                                       |           |
-| `--extender-audit-batch-size-limit`                | defines the maximum number of audit events to be processed as a unit                                                                                                 | `10000`   |
-| `--extender-audit-buffer-size`                     | defines the size of the audit log buffer that holds events to be processed by workers                                                                                | `1000000` |
-| `--extender-audit-buffer-window`                   | defines maximum amount of time events are buffered before being pushed                                                                                               | `1s`      |
-| `--extender-audit-disabled-on-methods` strings     | list of comma-separated, fully-qualified API methods to disable events for. Watch API is always excluded (e.g. `/authzed.api.v1.PermissionsService/CheckPermission`) |           |
-| `--extender-audit-initial-retry-interval` duration | sets the first retry backoff in case of a failure to push audit events to the backend                                                                                | `1s`      |
-| `--extender-audit-max-retry-interval` duration     | sets the maximum backoff duration in case of failure to push events                                                                                                  | `30s`     |
-| `--extender-audit-retry-randomizer-factor`         | sets the randomization factor for the backoff duration - this helps prevent thundering herds on event push errors                                                    | `0.5`     |
-| `--extender-audit-stream-name`                     | defines the name of the target stream/topic (e.g. Kafka Topic, Kinesis Stream...)                                                                                    | `spicedb` |
-| `--extender-audit-target-configuration`            | target-type specific configuration                                                                                                                                   | `[]`      |
-| `--extender-audit-target-endpoint-url` string      | defines the URL of target endpoint to ingest audit events. If left unspecified, some types will try to determine automatically (e.g. AWS SDK)                        |           |
-| `--extender-audit-target-type`                     | defines the type of target to ingest audit events                                                                                                                    | `noop`    |
-| `--extender-audit-worker-count`                    | defines the number of worker goroutines to process audit events (default 5)                                                                                          |           |
-
-### Tokens in Audit Logs
+### Identifying the token used [#tokens-in-audit-logs]
 
 To identify which token was used for a request, look up its SHA-256 hash in the audit log's metadata.
 Each request's `token_hash` field contains the hashed value of the original token used.
@@ -260,3 +132,62 @@ Example of generating a SHA-256 hash:
 $ python3 -c "import hashlib; print(hashlib.sha256('<authzed-token>'.encode()).hexdigest())"
 > 2ffb5caf16962e4371bc036d8de2a99dfcea1ae70091ef2953d633a88d05321a
 ```
+
+## SpiceDB Enterprise reference [#self-hosted]
+
+<Callout type="warning">
+  **AuthZed Enterprise only.** The `--extender-audit-*` flags below are flags on `spicedb serve` in
+  the AuthZed-licensed SpiceDB Enterprise binary. They are not present in [SpiceDB open
+  source](/authzed/guides/picking-a-product#open-source), which has no audit logging.
+</Callout>
+
+### Enabling audit logging
+
+Every log sink needs these flags:
+
+```bash
+--extender-enabled authzed-audit
+--extender-audit-target-type EXAMPLE_TARGET_TYPE
+--extender-audit-stream-name EXAMPLE_STREAM_NAME
+```
+
+S3, Google Cloud Storage and Azure Blob Storage also need `--extender-audit-stream-version v2`.
+The default, `v1`, only supports Kinesis and Firehose.
+This flag is hidden, so it does not appear in `spicedb serve --help`.
+
+The meaning of `--extender-audit-stream-name` depends on the log sink: a stream, a bucket or a container.
+Each log sink in [Setting up Audit Logging](../guides/setting-up-audit-logging) says which.
+
+### Secrets in target configuration
+
+Target configuration keys that hold secrets are only accepted from a file.
+Set `<key>File` to the path of a file that holds the value, rather than setting `<key>` directly.
+This keeps secrets off the command line and out of the environment.
+
+Today the only secret key is the Azure Blob Storage `storageSASToken`, set with `storageSASTokenFile`.
+
+### Flags
+
+| Flag                                             | Description                                                                                                                                                           | Default     |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `--extender-enabled`                             | must be set to `authzed-audit`                                                                                                                                        |             |
+| `--extender-audit-target-type`                   | defines the type of target to ingest audit events: `aws-kinesis`, `aws-firehose`, `aws-s3`, `gcp-cloud-storage`, or `azure-blob-storage`                              | `noop`      |
+| `--extender-audit-stream-name`                   | defines the name of the target stream, bucket or container                                                                                                            | `spicedb`   |
+| `--extender-audit-stream-version`                | stream processing implementation, `v1` or `v2`. Hidden from `--help`. Must be `v2` for S3, Google Cloud Storage and Azure Blob Storage                                | `v1`        |
+| `--extender-audit-target-configuration`          | target-type specific configuration, as comma-separated `key=value` pairs                                                                                              |             |
+| `--extender-audit-target-endpoint-url`           | defines the URL of target endpoint to ingest audit events. If left unspecified, some types will try to determine automatically (e.g. AWS SDK)                         |             |
+| `--extender-audit-disabled-on-methods`           | list of comma-separated, fully-qualified API methods to disable events for. Watch API is always excluded (e.g. `/authzed.api.v1.PermissionsService/CheckPermission`)  |             |
+| `--extender-audit-omit-response-body-on-methods` | list of comma-separated, fully-qualified API methods which will have their response body omitted (e.g. `/authzed.api.v1.ExperimentalService/BulkExportRelationships`) |             |
+| `--extender-audit-event-source`                  | included in the CloudEvent `source` field. In AuthZed Dedicated, this defaults to `/ps/<permission-system>/rc/<cluster>/p/<pod>`                                      |             |
+| `--extender-audit-event-size-limit`              | maximum size in bytes of an individual audit event. Larger events are dropped                                                                                         | `1048576`   |
+| `--extender-audit-buffer-max-bytes`              | limit on the total size in bytes the audit log buffer can reach before events are dropped                                                                             | `104857600` |
+| `--extender-audit-buffer-size`                   | defines the size of the audit log buffer that holds events to be processed by workers. Deprecated: use `--extender-audit-buffer-max-bytes`                            | `1000000`   |
+| `--extender-audit-buffer-window`                 | defines maximum amount of time events are buffered before being pushed                                                                                                | `1s`        |
+| `--extender-audit-buffer-batch-size`             | defines maximum number of events that will be buffered before being pushed                                                                                            | `10000`     |
+| `--extender-audit-batch-size-limit`              | defines the maximum number of audit events to be processed as a unit                                                                                                  | `10000`     |
+| `--extender-audit-batch-byte-size-limit`         | defines the maximum total byte size of audit events to be processed as a unit                                                                                         | `1048576`   |
+| `--extender-audit-batch-window`                  | defines the time a batch of audit events is collected before being processed                                                                                          | `1s`        |
+| `--extender-audit-worker-count`                  | defines the number of worker goroutines to process audit events                                                                                                       | `5`         |
+| `--extender-audit-initial-retry-interval`        | sets the first retry backoff in case of a failure to push audit events to the backend                                                                                 | `1s`        |
+| `--extender-audit-max-retry-interval`            | sets the maximum backoff duration in case of failure to push events                                                                                                   | `30s`       |
+| `--extender-audit-retry-randomizer-factor`       | sets the randomization factor for the backoff duration - this helps prevent thundering herds on event push errors                                                     | `0.5`       |

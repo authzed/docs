@@ -27,6 +27,7 @@ const MATRIX = new Set([
   "/authzed/concepts/rate-limiting",
   "/authzed/concepts/security-embargo",
   "/authzed/guides/setting-up-private-networking",
+  "/authzed/guides/setting-up-audit-logging",
 ]);
 
 /* Rows set by judgment with no matrix row or section rule to lean on. */
