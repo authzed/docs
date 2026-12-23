@@ -1,79 +1,950 @@
 ---
 title: "Secure Your RAG Pipelines With Fine Grained Authorization"
-description: "Use SpiceDB to pre-filter and post-filter vector database queries with authorized object IDs, demonstrated with OpenAI, Pinecone, LangChain, and Jupyter."
+description: "Build an agentic RAG pipeline with LangGraph and Qdrant, watch it leak documents across departments, then secure it with SpiceDB using post-filter (CheckPermission) and pre-filter (LookupResources) authorization."
 ---
-
-import JupyterNotebookViewer from "@/components/JupyterNotebookViewer";
 
 # Secure Your RAG Pipelines With Fine Grained Authorization
 
 Here's how you can use SpiceDB to safeguard sensitive data in RAG pipelines.
 You will learn how to pre-filter and post-filter vector database queries with a list of authorized object IDs to improve security and efficiency.
 
-This guide uses OpenAI, Pinecone, LangChain, Jupyter Notebook and SpiceDB
+This guide uses SpiceDB, Qdrant, LangGraph, local fastembed embeddings, and any OpenAI-compatible chat model.
+It follows the [Secure RAG Pipelines workshop](https://github.com/authzed/workshops/tree/main/secure-rag-pipelines), so all the code is there to clone and run.
 
-## Why is this important?
+## What You'll Build
+
+Say you build a RAG assistant for your company.
+Everyone asks it questions, and it answers from the same pile of internal documents.
+Then someone in sales asks about the engineering roadmap, and the bot happily summarizes it.
+
+Semantic search ranks documents by what they're _about_, not by _who's allowed to read them_.
+This guide fixes that with SpiceDB, in two ways:
+
+1. **Post-filter.** Retrieve first, then check each document with `CheckPermission` and drop the ones the user can't see.
+2. **Pre-filter.** Ask SpiceDB which documents the user may see with `LookupResources` _before_ you retrieve, and search only inside that set.
+
+Along the way you'll build:
+
+- A LangGraph agentic RAG pipeline (`prefilter → retrieve → authorize → generate`) over a 50-document corpus owned by five different departments, with a web UI
+- The naive version leaking documents across departments, so you can see the bug before you fix it
+- Post-filter authorization with `CheckPermission`, so the agent can only ever answer from documents the user may see
+- Pre-filter authorization with `LookupResources` feeding a Qdrant payload filter, side by side with post-filter so the trade-off is something you watch, not something you take on faith
+- The per-document loop collapsed into one `CheckBulkPermissions` call, plus a contractor handed time-boxed access that expires on its own
+
+You'll need Docker, Python 3.11 or later, and an API key for a chat model: OpenAI, or any OpenAI-compatible provider, including a local Ollama.
+Embeddings run locally through fastembed, so they need no key.
+
+## Why This Matters
 
 Building enterprise-ready AI poses challenges around data security, accuracy, scalability, and integration, especially in compliance-regulated industries like healthcare and finance.
 Firms are increasing efforts to mitigate risks associated with LLMs, particularly regarding sensitive data exfiltration of personally identifiable information and/or sensitive company data.
 The primary mitigation strategy is to build guardrails around Retrieval-Augmented Generation (RAG) to safeguard data while also optimizing query response quality and efficiency.
 
-To enable precise guardrails, one must implement permissions systems with advanced fine grained authorization capabilities such as returning lists of authorized subjects and accessible resources.
-Such systems ensure timely access to authorized data while preventing exfiltration of sensitive information, making RAGs more efficient and improving performance at scale.
+[Protecting RAG Pipelines](/spicedb/modeling/protecting-rag-pipelines) explains why that guardrail has to live outside the model, and how to choose between pre-filtering and post-filtering.
 
-## Setup and Prerequisites
+## Architecture
 
-- Access to a [SpiceDB](https://authzed.com/spicedb) instance.
-  You can find instructions for installing SpiceDB [here](https://authzed.com/docs/spicedb/getting-started/install/macos)
-- A [Pinecone account](https://www.pinecone.io/) and API key
-- An [OpenAI Platform account](https://platform.openai.com/docs/overview) and API key
-- [Jupyter Notebook](https://jupyter.org/) running locally
+The pipeline is a LangGraph state machine in `agentic_rag/graph.py`, with Qdrant for vector storage and SpiceDB for authorization.
 
-### Running SpiceDB
+### The Default Pipeline (max_attempts=1)
 
-Once you've installed SpiceDB, run a local instance with this command in your terminal:
+1. **Pre-filter Node** (Deterministic): In pre-filter mode, asks SpiceDB which documents the user may see before anything is retrieved. In post-filter mode it does nothing.
+2. **Retrieval Node** (Deterministic): Embeds the query locally with fastembed and runs a vector search against Qdrant, returning the top 5 matches. If the pre-filter node handed it an allow-list, it applies that as a Qdrant payload filter.
+3. **Authorization Node** (Deterministic, Security Boundary): Filters documents through SpiceDB permissions
+4. **Generation Node** (LLM): Generates final answer with authorized context + explanations
 
-`spicedb serve --grpc-preshared-key rag-rebac-walkthrough`
+### The Adaptive Pipeline (max_attempts > 1)
 
-and you should see something like this that indicates an instance of SpiceDB is running locally:
+Set `max_attempts` above 1 and the agent gets a reason-and-retry loop.
+When authorization comes up empty, instead of giving up it routes to the reasoning node (`agentic_rag/nodes/reasoning_node.py`), which sees how many documents were retrieved, authorized, and denied, decides what to try differently, and loops back to retrieval.
+The authorization check still runs on every attempt.
+The agent gets to adapt its search strategy, never its permissions.
 
-```
-8:28PM INF configured logging async=false format=auto log_level=inf
-o provider=zerolog
-8:28PM INF GOMEMLIMIT is updated GOMEMLIMIT=25769803776 package=git
-hub.com/KimMachineGun/automemlimit/memlimit
-8:28PM INF configured opentelemetry tracing endpoint= insecure=fals
-e provider=none sampleRatio=0.01 service=spicedb v=0
-8:28PM WRN this version of SpiceDB is out of date. See: https://git
-hub.com/authzed/spicedb/releases/tag/v1.39.1 latest-released-versio
-n=v1.39.1 this-version=v1.37.2
-8:28PM INF configuration ClusterDispatchCacheConfig.CacheKindForTes
-ting=(empty) ClusterDispatchCacheConfig.Enabled=true ClusterDispatc
-8:28PM INF using memory datastore engine
-8:28PM WRN in-memory datastore is not persistent and not feasible t
-8:28PM INF configured namespace cache defaultTTL=0 maxCost="32 MiB"
-8:28PM INF schema watch explicitly disabled
-8:28PM INF configured dispatch cache defaultTTL=20600 maxCost="164
-8:28PM INF configured dispatcher balancerconfig={"loadBalancingConfig":[{"consistent-hashring":{"replicationFactor":100,"spread":1}}]} concurrency-limit-check-permission=50 concurrency-limit-lookup-resources=50 concurrency-limit-lookup-subjects=50 concurrency-limit-reachable-resources=50
-8:28PM INF grpc server started serving addr=:50051 insecure=true network=tcp service=grpc workers=0
-8:28PM INF running server datastore=*schemacaching.definitionCachingProxy
-8:28PM INF http server started serving addr=:9090 insecure=true service=metrics
-8:28PM INF telemetry reporter scheduled endpoint=https://telemetry.authzed.com interval=1h0m0s next=5m14s
+```python
+workflow.add_node("prefilter", prefilter_node)  # ALWAYS runs (no-op in post mode)
+workflow.add_node("retrieve", retrieval_node)
+workflow.add_node("authorize", authorization_node)  # ALWAYS runs
+workflow.add_node("reason", reasoning_node)
+workflow.add_node("generate", generation_node)
+
+# Define flow - pre-filter resolves allowed ids, then retrieve
+workflow.set_entry_point("prefilter")
+workflow.add_edge("prefilter", "retrieve")
+workflow.add_edge("retrieve", "authorize")  # Deterministic auth
 ```
 
-#### Download the Jupyter Notebook
+> The Authorization Node is hardcoded into the graph flow and always executes.
+> Nothing can skip, bypass, or modify this security boundary.
 
-Clone the `workshops` [repository](https://github.com/authzed/workshops/) to your system and type `cd secure-rag-pipelines` to enter the working directory.
+### System Interfaces
 
-Start the `01-rag.ipynb` Notebook locally by typing `jupyter 01-rag.ipynb` (or `python3 -m notebook`) in your terminal.
+The system provides two interfaces:
 
-## Add Fine Grained Authorization
+**1. Python** — direct programmatic access using `run_agentic_rag()` (sync) or `run_agentic_rag_async()` (async) from `agentic_rag/graph.py`.
 
-Here's the Jupyter Notebook with step-by-step instructions
+**2. Web UI** — a browser-based demo backed by a FastAPI server (`api/`) that serves the frontend from `ui/index.html`.
+Launch it with `python run_ui.py`.
+The API exposes three endpoints:
 
-<JupyterNotebookViewer fileUrl="authzed/workshops/blob/main/secure-rag-pipelines/01-rag.ipynb" />
+| Method | Path          | Description                            |
+| ------ | ------------- | -------------------------------------- |
+| `POST` | `/api/query`  | Execute a RAG query with authorization |
+| `GET`  | `/api/users`  | List available demo users              |
+| `GET`  | `/api/health` | Health check for backend services      |
 
-## Using DeepSeek (or other LLMs)
+### State Management Across Nodes
 
-If you want to replace the OpenAI LLM with the DeepSeek (or any other) LLM, [check out this branch](https://github.com/authzed/workshops/tree/deepseek).
-It follows similar steps as the above guide, but uses the DeepSeek LLM via [OpenRouter](https://openrouter.ai/)
+The system maintains state as it flows through the graph:
+
+```python
+class AgenticRAGState(TypedDict):
+    """State for agentic RAG with authorization.
+
+    This state flows through the LangGraph state machine, tracking:
+    - User query and subject identity
+    - Agent reasoning and messages
+    - Retrieved and authorized documents
+    - Authorization results and decisions
+    """
+
+    # Input
+    query: str
+    subject_id: str
+
+    # Authorization mode: "post" (CheckPermission after retrieval) or "pre"
+    # (LookupResources -> filter before retrieval)
+    filter_mode: str
+    # Pre-filter: document ids the subject may view (None in post mode)
+    allowed_doc_ids: Optional[List[str]]
+
+    # Configuration
+    max_attempts: int
+
+    # Agent messages (accumulated)
+    messages: Annotated[List[BaseMessage], operator.add]
+
+    # Retrieval
+    retrieval_attempt: int
+    retrieved_documents: List[Document]
+
+    # Authorization (deterministic)
+    authorized_documents: List[Document]
+    denied_count: int
+    authorization_passed: bool
+
+    # Final output
+    answer: str
+    reasoning: List[str]
+```
+
+This state structure enables full observability: you can inspect exactly what happened at each step, which documents were denied, and why the agent made specific decisions.
+
+## SpiceDB Schema
+
+The authorization model uses this schema (`data/schema.zed`):
+
+```zed
+definition user {}
+
+definition department {
+    relation member: user
+}
+
+definition document {
+    relation owner: user
+    relation viewer: user | department#member
+    relation department_doc: department
+
+    permission view = viewer + owner
+    permission edit = owner
+}
+```
+
+In plain terms: you can `view` a document if you're a direct `viewer` or the `owner`.
+The interesting bit is that `viewer` is satisfied two ways, a specific user _or_ every `member` of a department (`department#member`).
+That's what ReBAC buys you.
+Bob is a member of the sales department, so he inherits viewer access to every document that grants `viewer` to `department:sales#member`, and nothing else.
+
+This schema enables five authorization patterns.
+The full list of writes is in `examples/setup_environment.py`, and [`data/PERMISSIONS.md`](https://github.com/authzed/workshops/blob/main/secure-rag-pipelines/starter/data/PERMISSIONS.md) describes the whole model.
+
+### Pattern 1: Department-Based Access (Primary)
+
+Most documents are accessible to all members of a department.
+Each document grants `viewer` to its department's members, and each of four demo users belongs to one department: alice (engineering), bob (sales), hr_manager (hr) and finance_manager (finance).
+
+### Pattern 2: Cross-Department Collaboration
+
+Some documents are shared across multiple departments.
+The demo dataset includes three cross-department grants:
+
+| Document                       | Primary Department | Also Accessible To | Reason                                            |
+| ------------------------------ | ------------------ | ------------------ | ------------------------------------------------- |
+| `engineering-architecture-001` | engineering        | sales              | Technical sales teams need architecture knowledge |
+| `sales-guide-005`              | sales              | engineering        | Engineering needs product positioning info        |
+| `hr-policy-001`                | hr                 | finance            | Finance needs HR policies for budget planning     |
+
+```python
+cross_dept_docs = [
+    ("engineering-architecture-001", "sales"),
+    ("sales-guide-005", "engineering"),
+    ("hr-policy-001", "finance"),
+]
+```
+
+Each pair becomes one more `viewer` relationship from the document to the other department's members.
+
+### Pattern 3: Individual User Exceptions
+
+Specific users can be granted access regardless of department.
+The demo includes three individual exceptions:
+
+| User                | Additional Access       | Reason                                         |
+| ------------------- | ----------------------- | ---------------------------------------------- |
+| alice (engineering) | `sales-proposal-001`    | Technical input needed for sales proposal      |
+| finance_manager     | `hr-policy-002`         | Compensation policy access for budget planning |
+| bob (sales)         | `engineering-guide-006` | Technical documentation for sales enablement   |
+
+```python
+individual_exceptions = [
+    ("alice", "sales-proposal-001"),
+    ("finance_manager", "hr-policy-002"),
+    ("bob", "engineering-guide-006"),
+]
+```
+
+### Pattern 4: Public Documents
+
+Five public documents are viewable by all five demo users.
+They are granted per-user `viewer` relationships for each user (alice, bob, hr_manager, finance_manager, dana):
+
+```text
+public-handbook-001, public-handbook-002, public-handbook-003,
+public-policy-004, public-policy-005
+```
+
+### Pattern 5: A Contractor With a Small Slice
+
+The contractor `dana` is in no department.
+She gets exactly two engineering guides plus the public set, seven documents out of fifty, which is the case pre-filtering is built for:
+
+```python
+# Contractor: dana is in no department and gets a tiny, explicit slice of the
+# corpus. This makes the pre-filter "small slice of a large corpus" story vivid.
+contractor_docs = ["engineering-guide-006", "engineering-guide-007"]
+```
+
+> This schema is intentionally minimal. Production systems typically add hierarchical departments, role-based access, conditional permissions, and time-based access—SpiceDB's schema language supports all of these.
+
+### The Trust Model
+
+This architecture establishes clear trust boundaries:
+
+```text
+Untrusted (LLM-Controlled):
+├─ Query interpretation
+├─ Retrieval strategy selection
+├─ Reasoning about failures
+└─ Answer generation
+
+Trusted (Deterministic):
+├─ Authorization checks (SpiceDB)
+├─ Graph flow (LangGraph state machine)
+├─ Permission evaluation (never touches LLM)
+└─ Security logging (structured JSON)
+```
+
+When building agentic RAG systems, treat the LLM as useful but untrusted.
+It operates within guardrails it cannot modify.
+
+## Setup
+
+Clone the workshop and move into the starter code (the [workshop README](https://github.com/authzed/workshops/tree/main/secure-rag-pipelines) also covers GitHub Codespaces):
+
+```bash
+git clone https://github.com/authzed/workshops.git
+cd workshops/secure-rag-pipelines/starter
+```
+
+Configure your chat-model key:
+
+```bash
+cp .env.example .env
+```
+
+Open `.env` and set `LLM_API_KEY`.
+The chat model is provider-agnostic: leave `LLM_BASE_URL` blank for OpenAI, or point it at any OpenAI-compatible provider (Anthropic/Claude, Mistral, a local Ollama, your company's gateway) and set `LLM_MODEL` to match.
+The Qdrant URL and SpiceDB endpoint and token already match the compose file.
+
+Start the infrastructure:
+
+```bash
+docker compose up -d --wait
+```
+
+This brings up two containers: **Qdrant** (the vector store, ports 6333 and 6334) and **SpiceDB** (in-memory, preshared key `devtoken`, not for prod).
+
+Create a virtual environment, install dependencies, and load the data:
+
+```bash
+python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+python examples/setup_environment.py
+```
+
+Two things happen here:
+
+- **Qdrant setup** embeds all 50 sample documents locally with fastembed (`bge-small-en-v1.5`, 384-dim; the model downloads once on first run) and uploads them into a vector collection. Each document's `doc_id` lives in the point _payload_ (Qdrant point IDs are integers), which is what the pre-filter matches on later.
+- **SpiceDB setup** loads the authorization schema and writes the relationships: department memberships, document viewers, cross-department access, individual exceptions, and the contractor `dana`.
+
+Check that SpiceDB has the relationships in place:
+
+```bash
+python scripts/verify_permissions.py
+```
+
+You want `Results: 23 passed, 0 failed`.
+
+## Run It and Watch It Leak
+
+The starter ships with two deliberate stubs.
+The authorization node waves everything through:
+
+```python
+# TODO(Part 2): Replace this pass-through with a real SpiceDB check.
+# As written, every retrieved document is treated as authorized. That's the bug.
+authorized = retrieved
+denied_count = 0
+```
+
+The pre-filter node is the same deal: it returns `{"allowed_doc_ids": None}`, so retrieval is never restricted.
+
+Start the web UI from `starter/`:
+
+```bash
+python run_ui.py
+```
+
+That starts a server on `http://localhost:8000` and opens your browser.
+You'll see an **Authorization mode** toggle, Post-filter and Pre-filter.
+Leave it on Post-filter for now.
+
+`bob` is in sales.
+He has no reason to know anything about engineering's internal microservices architecture.
+So let's have him ask:
+
+1. Pick **Bob (Sales)** from the user dropdown.
+2. Leave the mode on **Post-filter**.
+3. Ask: **What are our microservices architecture patterns?**
+4. Submit.
+
+Engineering documents, things like `engineering-architecture-002`, show up under **Authorized Documents**.
+**Denied** reads **0**.
+And the **Answer** is a confident write-up of your microservices architecture, served to a sales rep who should never have seen it.
+
+This is a data breach.
+
+Semantic search ranks documents by how close they are to your query, not by who's allowed to read them.
+In post-filter mode, the authorization node is the one place access control can actually happen.
+Right now it does nothing, and that's why every query leaks.
+
+## Post-Filtering with CheckPermission
+
+This is a check the agent can't skip, and no clever prompt gets around it.
+In the probabilistic world of generative AI, you still need a **deterministic security check**.
+
+SpiceDB answers one question at a time: can this `subject` do this `thing` to this `resource`?
+
+```python
+from authzed.api.v1 import CheckPermissionRequest, ObjectReference, SubjectReference
+
+request = CheckPermissionRequest(
+    resource=ObjectReference(object_type="document", object_id=doc_id),
+    permission="view",
+    subject=SubjectReference(
+        object=ObjectReference(object_type="user", object_id=user)
+    ),
+)
+response = client.CheckPermission(request)
+allowed = response.permissionship == 2  # HAS_PERMISSION
+```
+
+`permissionship == 2` is `PERMISSIONSHIP_HAS_PERMISSION`: SpiceDB walked the relationship graph and found a path from the subject to the permission.
+Anything else is a no.
+
+Replace `agentic_rag/nodes/authorization_node.py` with this:
+
+```python
+"""Authorization node: the deterministic security boundary."""
+
+from langchain_core.messages import SystemMessage
+from authzed.api.v1 import (
+    CheckPermissionRequest,
+    ObjectReference,
+    SubjectReference,
+)
+
+from ..state import AgenticRAGState
+from ..config import get_config
+from ..logging_config import get_logger
+from ..grpc_helpers import get_spicedb_client
+
+logger = get_logger("nodes.authorization")
+
+HAS_PERMISSION = 2  # LOOKUP_PERMISSIONSHIP_HAS_PERMISSION
+
+
+async def authorization_node(state: AgenticRAGState) -> dict:
+    """Keep only the documents the subject is allowed to view.
+
+    This node ALWAYS runs and the agent cannot route around it. In pre-filter
+    mode the retrieval step already restricted results to allowed documents, so
+    this node is a pass-through; in post-filter mode it does the enforcing.
+    """
+    retrieved = state["retrieved_documents"]
+
+    if state.get("filter_mode", "post") == "pre":
+        return {
+            "authorized_documents": retrieved,
+            "denied_count": 0,
+            "authorization_passed": len(retrieved) > 0,
+            "messages": [
+                SystemMessage(
+                    content=f"Authorization (pre-filter): {len(retrieved)} documents already restricted"
+                )
+            ],
+        }
+
+    config = get_config()
+    client = get_spicedb_client(config.spicedb_endpoint, config.spicedb_token)
+    subject = SubjectReference(
+        object=ObjectReference(object_type="user", object_id=state["subject_id"])
+    )
+
+    authorized = []
+    denied_ids = []
+    for doc in retrieved:
+        request = CheckPermissionRequest(
+            resource=ObjectReference(
+                object_type="document", object_id=doc.metadata["doc_id"]
+            ),
+            permission="view",
+            subject=subject,
+        )
+        response = client.CheckPermission(request)
+        if response.permissionship == HAS_PERMISSION:
+            authorized.append(doc)
+        else:
+            denied_ids.append(doc.metadata["doc_id"])
+
+    logger.info(
+        "Authorization results",
+        extra={
+            "subject_id": state["subject_id"],
+            "authorized": len(authorized),
+            "denied": len(denied_ids),
+            "denied_doc_ids": denied_ids,
+        },
+    )
+    return {
+        "authorized_documents": authorized,
+        "denied_count": len(denied_ids),
+        "authorization_passed": len(authorized) > 0,
+        "messages": [
+            SystemMessage(
+                content=f"Authorization: {len(authorized)}/{len(retrieved)} documents authorized"
+            )
+        ],
+    }
+```
+
+The `pre` branch is a pass-through for pre-filter mode, where the pre-filter node already narrowed retrieval and re-checking here would be wasted work.
+The `post` path is the one that matters now: one `CheckPermission` per retrieved document, at most 5 calls.
+
+The UI server auto-reloads, so run the same query again: **Bob (Sales)**, _What are our microservices architecture patterns?_
+`engineering-architecture-002` drops into **Denied Documents**, and the denied count climbs.
+The **Answer** changes too, because the LLM only ever gets what bob is allowed to read.
+`engineering-architecture-001` stays under Authorized for bob: that's the cross-department document shared with sales.
+
+The authorization node doesn't interpret anything.
+It doesn't reason, and it doesn't fall for prompt engineering.
+It runs a binary check against SpiceDB for every document, and SpiceDB either finds a path or it doesn't.
+Tell the pipeline Bob just joined engineering, and the checks still hold, because they're reading relationships in SpiceDB, not sentences in a prompt.
+
+## Pre-Filtering with LookupResources
+
+Post-filtering asks SpiceDB the same question once per document: can Dana see this one?
+Pre-filtering asks a single, different question: which documents of this type can Dana see at all?
+That's `LookupResources`:
+
+```python
+from authzed.api.v1 import LookupResourcesRequest, ObjectReference, SubjectReference
+
+for resp in client.LookupResources(
+    LookupResourcesRequest(
+        subject=SubjectReference(
+            object=ObjectReference(object_type="user", object_id="dana")
+        ),
+        permission="view",
+        resource_object_type="document",
+    )
+):
+    print(resp.resource_object_id)  # one allowed document id per response
+```
+
+For Dana that streams back her 7 IDs, which become a Qdrant filter so the search only ranks those documents.
+
+Flip the UI's **Authorization mode** toggle to **Pre-filter**, pick **Dana (Contractor)**, and run a query.
+It leaks, because the pre-filter node is still a stub that means "no restriction".
+Replace `agentic_rag/nodes/prefilter_node.py` with this:
+
+```python
+"""Pre-filter node: ask SpiceDB which documents the subject may view, BEFORE retrieval."""
+
+from langchain_core.messages import SystemMessage
+from authzed.api.v1 import (
+    LookupResourcesRequest,
+    ObjectReference,
+    SubjectReference,
+)
+
+from ..state import AgenticRAGState
+from ..config import get_config
+from ..logging_config import get_logger
+from ..grpc_helpers import get_spicedb_client
+
+logger = get_logger("nodes.prefilter")
+
+
+async def prefilter_node(state: AgenticRAGState) -> dict:
+    """In pre mode, resolve the subject's viewable document ids via LookupResources.
+
+    Returns allowed_doc_ids=None in post mode (a no-op); the authorize node enforces there.
+    """
+    if state.get("filter_mode", "post") != "pre":
+        return {"allowed_doc_ids": None}
+
+    config = get_config()
+    client = get_spicedb_client(config.spicedb_endpoint, config.spicedb_token)
+    subject = SubjectReference(
+        object=ObjectReference(object_type="user", object_id=state["subject_id"])
+    )
+
+    allowed = []
+    for resp in client.LookupResources(
+        LookupResourcesRequest(
+            subject=subject,
+            permission="view",
+            resource_object_type="document",
+        )
+    ):
+        allowed.append(resp.resource_object_id)
+
+    logger.info(
+        "Pre-filter resolved allowed documents",
+        extra={"subject_id": state["subject_id"], "allowed_count": len(allowed)},
+    )
+    return {
+        "allowed_doc_ids": allowed,
+        "messages": [
+            SystemMessage(content=f"Pre-filter: {len(allowed)} documents allowed for subject")
+        ],
+    }
+```
+
+The retrieval node already knows what to do with that list.
+It turns a non-empty `allowed_doc_ids` into a Qdrant payload filter:
+
+```python
+from qdrant_client.models import Filter, FieldCondition, MatchAny
+
+query_filter = Filter(
+    must=[FieldCondition(key="doc_id", match=MatchAny(any=allowed))]
+)
+```
+
+The filter keys off the payload field `doc_id`, not the Qdrant point ID.
+The setup script created a [payload index](https://qdrant.tech/documentation/manage-data/indexing/#payload-index) on `doc_id` for this filter, so Qdrant can apply it during the vector search without scanning every point's payload.
+If `allowed_doc_ids` comes back empty (the subject can see nothing), retrieval returns zero documents instead of quietly running an unfiltered search.
+
+Pre-filtering fills its k retrieval slots from the allowed set, so when a user has only one or two genuinely relevant documents, the leftover slots get padded with low-relevance documents they happen to be allowed to see.
+Retrieval guards against it with a relevance floor (`SCORE_THRESHOLD`, default 0.6): documents scoring below it aren't retrieved at all.
+
+Run a query as **Dana** again.
+Now only her documents are retrieved, **Denied** is **0** because there was nothing to throw away, and a new stat appears: **Pre-allowed**, the number of IDs `LookupResources` returned.
+To choose between the two approaches for your own data, see [Pre-Filtering vs Post-Filtering in RAG](/spicedb/modeling/protecting-rag-pipelines#pre-filtering-vs-post-filtering-in-rag).
+
+## Bulk Checks, Expiring Grants and Revocation
+
+### One Call for Many Documents: CheckBulkPermissions
+
+The post-filter node calls `CheckPermission` once per retrieved document.
+Five documents, five round trips.
+Send all the IDs in one `CheckBulkPermissions` request instead, and get a result back per item.
+In `agentic_rag/nodes/authorization_node.py`, the imports become:
+
+```python
+from authzed.api.v1 import (
+    CheckBulkPermissionsRequest,
+    CheckBulkPermissionsRequestItem,
+    ObjectReference,
+    SubjectReference,
+)
+```
+
+And the `for doc in retrieved:` loop becomes:
+
+```python
+items = [
+    CheckBulkPermissionsRequestItem(
+        resource=ObjectReference(object_type="document", object_id=doc.metadata["doc_id"]),
+        permission="view",
+        subject=subject,
+    )
+    for doc in retrieved
+]
+resp = client.CheckBulkPermissions(CheckBulkPermissionsRequest(items=items))
+
+allowed_ids = {
+    pair.request.resource.object_id
+    for pair in resp.pairs
+    if pair.item.permissionship == HAS_PERMISSION
+}
+authorized = [d for d in retrieved if d.metadata["doc_id"] in allowed_ids]
+denied_ids = [d.metadata["doc_id"] for d in retrieved if d.metadata["doc_id"] not in allowed_ids]
+```
+
+Each entry in `resp.pairs` carries both the original request (`pair.request.resource.object_id`) and the result (`pair.item.permissionship`).
+Same decision, one round trip instead of N.
+
+### Grants That Expire on Their Own
+
+Access is often temporary: a contractor for a week, or an agent only for the duration of an incident.
+SpiceDB can pin an expiry to the relationship itself.
+An [expired relationship](/spicedb/concepts/expiring-relationships) is treated as if it were never written, evaluated server-side inside the same permission check.
+
+Expiration is opt-in.
+Edit `data/schema.zed`: add `use expiration` at the top, and add a `temp_viewer` relation that carries an expiration, unioned into `view`:
+
+```zed
+use expiration
+
+definition user {}
+
+definition department {
+    relation member: user
+}
+
+definition document {
+    relation owner: user
+    relation viewer: user | department#member
+    relation temp_viewer: user with expiration
+    relation department_doc: department
+
+    permission view = viewer + owner + temp_viewer
+    permission edit = owner
+}
+```
+
+Adding a new relation, rather than marking the existing `viewer` with expiration, lets `WriteSchema` take the change without resetting existing relationships.
+Re-apply the schema and relationships:
+
+```bash
+python examples/setup_environment.py
+```
+
+`examples/expiring_grant.py` writes a `temp_viewer` grant with an `optional_expires_at` timestamp:
+
+```python
+def expiry_from_now(seconds: int) -> Timestamp:
+    ts = Timestamp()
+    ts.FromDatetime(datetime.now(timezone.utc) + timedelta(seconds=seconds))
+    return ts
+
+
+def grant_temp_view(user: str, doc_id: str, seconds: int):
+    client = create_insecure_spicedb_client(
+        os.getenv("SPICEDB_ENDPOINT", "localhost:50051"),
+        os.getenv("SPICEDB_TOKEN", "devtoken"),
+    )
+    client.WriteRelationships(WriteRelationshipsRequest(updates=[
+        RelationshipUpdate(
+            operation=RelationshipUpdate.Operation.OPERATION_TOUCH,
+            relationship=Relationship(
+                resource=ObjectReference(object_type="document", object_id=doc_id),
+                relation="temp_viewer",
+                subject=SubjectReference(object=ObjectReference(object_type="user", object_id=user)),
+                optional_expires_at=expiry_from_now(seconds),
+            ),
+        )
+    ]))
+    print(f"Granted {user} temp view on {doc_id} for {seconds}s")
+```
+
+Give Dana a 30-second view of an engineering architecture document she normally can't touch:
+
+```bash
+python -c "from examples.expiring_grant import grant_temp_view; grant_temp_view('dana', 'engineering-architecture-001', 30)"
+```
+
+There's no revoke step to remember.
+The grant stops existing on schedule.
+One caveat for this demo: the in-memory datastore only moves its revision forward when something is written, so a read-only check can keep seeing a grant past its expiry until the next write.
+Persistent datastores such as Postgres, CockroachDB and Spanner move forward with wall-clock time.
+
+### Pull a Grant Right Now: On-Demand Revocation
+
+Permissions can also be revoked on demand.
+`examples/revoke_grant.py` deletes a direct viewer grant:
+
+```python
+from authzed.api.v1 import (
+    WriteRelationshipsRequest, RelationshipUpdate, Relationship,
+    ObjectReference, SubjectReference,
+)
+
+# ... inside revoke_view(user, doc_id):
+RelationshipUpdate(
+    operation=RelationshipUpdate.Operation.OPERATION_DELETE,
+    relationship=Relationship(
+        resource=ObjectReference(object_type="document", object_id=doc_id),
+        relation="viewer",
+        subject=SubjectReference(object=ObjectReference(object_type="user", object_id=user)),
+    ),
+)
+```
+
+```bash
+python -c "from examples.revoke_grant import revoke_view; revoke_view('dana', 'engineering-guide-006')"
+```
+
+Re-run Dana's query: Pre-allowed drops to 6 and `engineering-guide-006` is gone from her results.
+The delete is itself a write, so the very next check sees it.
+On-demand revocation is instant on any datastore.
+Re-run `python examples/setup_environment.py` to give Dana her grant back.
+
+### Who Can See This Document? LookupSubjects
+
+The pre-filter answered "which documents can this user see?" with `LookupResources`.
+`LookupSubjects` flips it: "who can see _this_ document?"
+It's the question an access review, or an audit after a leak, actually asks.
+`examples/who_can_view.py`:
+
+```python
+from authzed.api.v1 import LookupSubjectsRequest, ObjectReference
+
+for resp in client.LookupSubjects(
+    LookupSubjectsRequest(
+        resource=ObjectReference(object_type="document", object_id=doc_id),
+        permission="view",
+        subject_object_type="user",
+    )
+):
+    print(resp.subject.subject_object_id)
+```
+
+```bash
+python examples/who_can_view.py hr-policy-001
+```
+
+You'll get `finance_manager` and `hr_manager`: the HR department plus finance, which has `hr-policy-001` shared with it for budget planning.
+In a RAG system this is how you answer the uncomfortable post-incident question, "exactly who could the assistant have served this document to?"
+
+## Walkthrough
+
+Let's trace a complete query through the finished system, with the bulk-check authorization node.
+These traces come from running the pipeline with a local `llama3.2` model, so the wording of the answers will differ with your model.
+
+### Scenario: Cross-Department Access Discovery
+
+**User**: Bob (Sales Department)
+**Query**: "What are our microservices architecture patterns?"
+**Expected Behavior**: Bob shouldn't access engineering-only docs, but might access shared architecture documentation
+
+```text
+INITIAL STATE
+query: "What are our microservices architecture patterns?"
+subject_id: bob
+filter_mode: post
+max_attempts: 2
+
+Step 1: Pre-filter Node
+  post mode: allowed_doc_ids = None (no restriction)
+
+Step 2: Retrieval Node
+  Retrieved 5 documents from Qdrant:
+    engineering-architecture-001  Authentication Service Architecture
+    engineering-architecture-005  Message Queue Architecture
+    engineering-architecture-003  Cache Layer Architecture
+    engineering-architecture-002  Cache Layer Architecture
+    engineering-architecture-004  API Gateway Architecture
+
+Step 3: Authorization Node (CheckBulkPermissions)
+  authorized: 1  [engineering-architecture-001]
+  denied: 4      [engineering-architecture-005, engineering-architecture-003,
+                  engineering-architecture-002, engineering-architecture-004]
+  authorization_passed: true
+
+Step 4: Conditional Branch
+  Decision: generate (at least one document authorized)
+
+Step 5: Generation Node
+  Answer: "Based on the provided document, "Authentication Service Architecture",
+  I can provide information about our microservices architecture patterns.
+  ...
+  1. Backend for Frontend (BFF): Specialized backends for web and mobile clients
+  2. Strangler Fig: Gradual migration from monolith to microservices
+  3. Anti-Corruption Layer: Protects new services from legacy system complexity
+  4. Bulkhead Pattern: Isolates resources to prevent total system failure
+  ...
+  Please note that some information about our microservices architecture
+  patterns was not accessible due to permissions, specifically documents 4."
+```
+
+### What Happened?
+
+The system retrieved 5 documents, blocked 4 that Bob had no access to, and generated an answer from the one document he could see: a shared architecture document that was explicitly granted to the sales department.
+Bob got a useful answer and a note that some documents were withheld.
+That also shows the cost of post-filtering: four of Bob's five retrieval slots went to documents he can't see, leaving the model one document to work with.
+
+### Contrast: What If No Documents Were Authorized?
+
+If Bob asks "What are our internal engineering standards?", every retrieved document is engineering-only:
+
+```text
+Step 2: Retrieval Node
+  Retrieved 5 documents: engineering-memo-012, engineering-memo-011,
+  engineering-memo-013, engineering-guide-009, engineering-guide-007
+
+Step 3: Authorization Node
+  authorized_documents: []
+  denied_count: 5
+  authorization_passed: false
+
+Step 4: Conditional Branch (max_attempts = 2)
+  Decision: reason (no authorized documents, attempts remain)
+
+Step 5: Reasoning Node
+  Reasoning: "Since the user's query could not be fully answered due to
+  permissions, I will proceed with option 2: If no authorized documents and
+  attempts remain, try a different search strategy. ..."
+
+Step 6: Retrieval Node (attempt 2)
+  Retrieved the same 5 documents
+
+Step 7: Authorization Node
+  authorized: 0, denied: 5
+
+Step 8: Generation Node (no attempts left)
+  Answer: "The provided documents do not contain this information. The internal
+  engineering standards are not explicitly stated in the available documents,
+  and no authorization context is provided to access additional information."
+```
+
+The retry changed the strategy, not the permissions, so the second attempt was denied exactly like the first.
+Bob gets an answer that says it can't help, and the authorization node never let an engineering document reach the model.
+
+### Contrast: Pre-Filtering for Dana
+
+Run Dana's version of the first query in pre-filter mode and the work moves up front:
+
+```text
+Step 1: Pre-filter Node (LookupResources)
+  Pre-filter: 7 documents allowed for subject
+
+Step 2: Retrieval Node (Qdrant payload filter on doc_id)
+  Retrieved 2 documents:
+    engineering-guide-007  Security Best Practices Guide
+    engineering-guide-006  Code Review Process Guide
+
+Step 3: Authorization Node
+  pre-filter mode: 2 documents already restricted, denied: 0
+```
+
+Only two of Dana's seven documents cleared the relevance floor, so the model got two documents instead of five weak ones.
+
+## Production Considerations
+
+### Performance
+
+**1. Batch Permission Checks**
+
+As covered earlier, `CheckBulkPermissions` is faster than sequential checks.
+
+**2. Structured Logging**
+
+The `log_node_execution` context manager in `agentic_rag/node_helpers.py` records timing for every node it wraps and outputs structured JSON:
+
+```python
+start_time = time.time()
+logger.info(f"Starting {node_name}", extra=extra)
+
+try:
+    yield
+finally:
+    duration_ms = (time.time() - start_time) * 1000
+    logger.info(
+        f"{node_name} complete",
+        extra={**extra, "duration_ms": duration_ms}
+    )
+```
+
+### Security Best Practices
+
+**1. Fail Closed**
+
+The authorization node has no fallback path.
+If SpiceDB returns an error, the exception stops the graph, so no documents proceed to generation without explicit authorization.
+
+**2. Audit Logging**
+
+The authorization node records every decision:
+
+```python
+logger.info(
+    "Authorization results",
+    extra={
+        "subject_id": state["subject_id"],
+        "authorized": len(authorized),
+        "denied": len(denied_ids),
+        "denied_doc_ids": denied_ids,
+    },
+)
+```
+
+Combined with timing from `log_node_execution`, these logs cover security incident investigation, compliance auditing, access pattern analysis, and performance monitoring.
+
+**3. Don't Tell Users What They Can't See**
+
+The workshop's `/api/query` endpoint returns the ID and title of every denied document because it makes the demo easy to follow.
+In production, that's a leak of its own: a title like "Q3 layoffs plan" says plenty without anyone opening the document.
+Return only the documents the user is allowed to see, and keep the denied IDs in your server-side logs for auditing.
+
+**4. Input Validation and Rate Limiting**
+
+`agentic_rag/validation.py` validates all inputs before processing.
+Subject IDs accept only alphanumeric characters, underscores, and hyphens.
+The `QueryRequest` Pydantic model enforces `max_attempts` between 1 and 5, preventing runaway retry loops.
+For DoS protection, deploy nginx, Caddy, or an API gateway with rate limiting in front of the FastAPI server.
+
+### Going Live
+
+The SpiceDB here runs in-memory, but any live system uses a datastore such as Postgres or CockroachDB to store the relationships.
+That's also where you handle read-your-writes properly: capture the [ZedToken](/spicedb/concepts/consistency) returned by a write and pass it as `at_least_as_fresh` on the next check, so a just-granted document is immediately retrievable without reaching for `fully_consistent` on the hot path.
+
+To run a live instance of SpiceDB, you can self-host the open source release, or use [AuthZed Cloud](https://authzed.com/products/authzed-cloud) or [AuthZed Dedicated](https://authzed.com/products/authzed-dedicated).
+The same client code works against every Qdrant deployment, from this single container to [Qdrant Cloud](https://qdrant.tech/cloud/).
+
+## Next Steps
+
+Three patterns show up the moment you take this to a real corpus:
+
+1. **Over-fetch to recover post-filter recall.** Retrieve `k x N` candidates, run the permission check, then keep the first `k` that survive. `CheckBulkPermissions` keeps the extra checks to one round trip.
+2. **Compose the permission filter with metadata filters.** Because the pre-filter is already a Qdrant `Filter`, you add more `FieldCondition`s next to the `doc_id` allow-list, and the vector search honors all of them at once.
+3. **Authorize at the chunk, not the document.** Carry a resource ID onto each chunk (its own object, or the parent document's ID) and run the permission check per chunk. A chunk can inherit its document's grants through one relationship instead of being re-shared by hand.
+
+Keep going with:
+
+- [The Secure RAG Pipelines workshop](https://github.com/authzed/workshops/tree/main/secure-rag-pipelines): the full hands-on version of this guide, with homework
+- [The Agentic RAG Authorization workshop](https://github.com/authzed/workshops/tree/main/agentic-rag-authorization): a post-filter deep-dive on Milvus
+- [Protecting RAG Pipelines](/spicedb/modeling/protecting-rag-pipelines): the same filters for Qdrant, Elasticsearch, Pinecone, Milvus and Weaviate
+- [Use SpiceDB with LangChain & LangGraph](/spicedb/integrations/langchain-spicedb): add these checks with the langchain-spicedb library instead of the raw client
