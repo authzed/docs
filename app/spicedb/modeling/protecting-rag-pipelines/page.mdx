@@ -1,0 +1,304 @@
+---
+title: "Protecting RAG Pipelines"
+description: "Keep RAG answers to the documents a user can view with SpiceDB: pre-filtering with LookupResources, post-filtering with CheckBulkPermissions, and allowed-ID filters for vector databases like Qdrant, Elasticsearch, Pinecone, Milvus and Weaviate."
+---
+
+# Protecting RAG Pipelines
+
+Retrieval-Augmented Generation (RAG) systems combine the power of vector search with large language models to answer questions using your organization's data.
+However, without proper authorization controls, these systems can leak sensitive information across organizational boundaries.
+
+This guide shows how to implement fine-grained, relationship-based authorization in RAG pipelines using SpiceDB and the vector database you already use.
+By integrating SpiceDB's permission checks directly into your retrieval workflow, you ensure that users only receive answers based on documents they're authorized to access.
+
+## Why Authorization Matters in RAG
+
+Standard RAG pipelines retrieve documents based purely on semantic similarity, without considering user permissions.
+This creates critical security vulnerabilities that the OWASP Foundation identifies as [Top 10 risks for LLM applications](https://owasp.org/www-project-top-10-for-large-language-model-applications/).
+
+**The risks include:**
+
+- **Sensitive Information Disclosure**: Users may receive answers containing data from unauthorized documents
+- **Excessive Agency**: Actions to be performed in response to unexpected, ambiguous or manipulated outputs from an LLM
+- **Vector embedding weaknesses**: Embeddings themselves can encode sensitive information
+
+Consider a common scenario: your company stores both public marketing documents and confidential financial reports in the same vector database.
+Without authorization, an entry-level employee asking "What was our Q4 revenue?" might receive an answer derived from executive-only financial documents—even if the employee never had direct access to those files.
+
+Authorization isn't just about blocking document access after retrieval.
+It must be enforced throughout the entire RAG pipeline to prevent information leakage through embeddings, metadata, and generated responses and that's where SpiceDB comes in.
+Read more about [ReBAC, Google Zanzibar, and SpiceDB](/spicedb/getting-started/discovering-spicedb).
+
+## Authorization Belongs Outside the Model
+
+Enterprise AI has one rule you don't get to break: a user can only ever augment a prompt with data they're allowed to see.
+You can't hand that job to the model, because models guess.
+They hallucinate, they get prompt-injected, they misread the room.
+Authorization has to be deterministic, and it has to live outside the model, in code that runs whether or not the model "remembers" the rule.
+
+Without it, a RAG system has two problems:
+
+1. **Security Risk**: Users might access documents they shouldn't see
+2. **Poor User Experience**: Systems fail silently when documents are denied, leaving users confused about why they didn't get an answer
+
+Agentic systems make this worse because agents make autonomous decisions across multiple steps, and each decision is a potential security boundary.
+
+> The agent can reason about whether it needs to look for data or the authorization results, but it cannot control or circumvent the authorization check itself.
+
+Make authorization a dedicated step rather than embedding it in retrieval or generation.
+The authorization decision is completely isolated from the LLM.
+No prompt engineering or jailbreaking can affect it.
+If the step hits an error, the flow stops: no documents proceed to generation without explicit authorization.
+The pipeline's structure makes the security boundary visible: you can see exactly where authorization runs on every request.
+And retrieval, authorization, and generation each do one thing, with no overlap in responsibility.
+
+Access control in a system prompt is an anti-pattern: a prompt is a suggestion, and prompt injection is a thing.
+
+## Pre-Filtering vs Post-Filtering in RAG
+
+Choosing which documents reach the model is the same problem as [protecting a list endpoint](/spicedb/modeling/protecting-a-list-endpoint), with a vector search where the database query would be.
+The same two approaches apply: [pre-filtering with `LookupResources`](/spicedb/modeling/protecting-a-list-endpoint#pre-filtering-with-lookupresources) and [post-filtering with `CheckBulkPermissions`](/spicedb/modeling/protecting-a-list-endpoint#post-filtering-with-checkbulkpermissions).
+This section covers what changes when the query is a similarity search that returns the top k results.
+
+![Pre-filtering: the application asks SpiceDB which documents the user can view, then searches the vector database with those IDs as a filter](/images/protecting-rag-pre-filter.png)
+
+With pre-filtering, the IDs from `LookupResources` become a filter on the vector search, so the search only ranks documents the user can view.
+Every one of the top k results is usable, but the work moves up front:
+
+- More computationally expensive per authorization check (must enumerate all accessible documents)
+- Authorization latency scales with the number of documents a user can access
+- The list of IDs travels with every query, and some vector databases cap its size (see [Filtering by Allowed IDs in Your Vector Database](#filtering-by-allowed-ids-in-your-vector-database))
+- Highly efficient when users have narrow access (e.g., team-specific documents)
+
+Pre-filtering fills its k retrieval slots from the allowed set, so when a user has only one or two genuinely relevant documents, the leftover slots get padded with low-relevance documents they happen to be allowed to see, and that noise dilutes the answer.
+A minimum similarity score guards against it: documents scoring below it aren't retrieved at all.
+
+![Post-filtering: the application searches the vector database first, then checks the retrieved documents with SpiceDB before passing them to the LLM](/images/protecting-rag-post-filter.png)
+
+With post-filtering, the vector search runs unchanged and `CheckBulkPermissions` drops the results the user can't view before they reach the model.
+The trade-offs run the other way:
+
+- Requires over-fetching documents to ensure you have enough after filtering
+- Authorization latency scales with number of search results (not total corpus)
+- More efficient when users have broad access patterns
+
+Over-fetching matters more here than for a paginated list, because the model gets one shot at the context.
+If a user can view only a few of the documents that rank highest, most of the top k results are dropped and the model answers from what's left, so fetch more than you need (for example, 20 results to keep 10).
+
+**When to use pre-filtering:**
+
+- Large document corpus with hundreds of thousands or millions of documents
+- Users typically have access to a small percentage of total documents
+- Low retrieval hit-rate (most searches return few relevant documents)
+- You want predictable authorization overhead independent of search results
+
+**When to use post-filtering:**
+
+- Smaller document corpus
+- High search hit-rate (most retrieved documents are relevant)
+- Users typically have broad access to documents
+- You want to maintain optimal vector search quality
+
+If you're unsure: small slice of a large corpus, pre-filtering; most users see most documents, post-filtering.
+When a user can view so many documents that the list of IDs gets too large to send with every query, [Authzed Materialize](/spicedb/modeling/protecting-a-list-endpoint#using-materialize) keeps a denormalized local copy of each user's permissions to filter against instead.
+
+## The SpiceDB Calls
+
+Both approaches take one SpiceDB call per query.
+This example uses the [`authzed` Python client](/spicedb/getting-started/client-libraries) and the schema from the [tutorial](/spicedb/tutorials/secure-rag-pipelines), where a `user` can `view` a `document`:
+
+```python
+from authzed.api.v1 import (
+    CheckBulkPermissionsRequest,
+    CheckBulkPermissionsRequestItem,
+    LookupResourcesRequest,
+    ObjectReference,
+    SubjectReference,
+)
+
+HAS_PERMISSION = 2  # PERMISSIONSHIP_HAS_PERMISSION
+LOOKUP_HAS_PERMISSION = 1  # LOOKUP_PERMISSIONSHIP_HAS_PERMISSION
+
+
+def lookup_allowed_ids(client, user_id: str) -> list[str]:
+    """Pre-filtering: every document ID the user can view."""
+    subject = SubjectReference(
+        object=ObjectReference(object_type="user", object_id=user_id)
+    )
+    responses = client.LookupResources(
+        LookupResourcesRequest(
+            subject=subject,
+            permission="view",
+            resource_object_type="document",
+        )
+    )
+    # Skip conditional results: they need caveat context SpiceDB wasn't given.
+    return [
+        resp.resource_object_id
+        for resp in responses
+        if resp.permissionship == LOOKUP_HAS_PERMISSION
+    ]
+
+
+def filter_authorized(client, user_id: str, doc_ids: list[str]) -> list[str]:
+    """Post-filtering: keep the retrieved IDs the user can view, in order."""
+    if not doc_ids:
+        return []
+    subject = SubjectReference(
+        object=ObjectReference(object_type="user", object_id=user_id)
+    )
+    items = [
+        CheckBulkPermissionsRequestItem(
+            resource=ObjectReference(object_type="document", object_id=doc_id),
+            permission="view",
+            subject=subject,
+        )
+        for doc_id in doc_ids
+    ]
+    resp = client.CheckBulkPermissions(CheckBulkPermissionsRequest(items=items))
+    allowed = {
+        pair.request.resource.object_id
+        for pair in resp.pairs
+        if pair.item.permissionship == HAS_PERMISSION
+    }
+    return [doc_id for doc_id in doc_ids if doc_id in allowed]
+```
+
+`client` is an `authzed.api.v1.Client` connected to your SpiceDB.
+Both functions keep only definite answers.
+`lookup_allowed_ids` drops results whose `permissionship` is conditional, which happens when a [caveat](/spicedb/concepts/caveats) needs context SpiceDB wasn't given.
+`filter_authorized` treats anything other than `HAS_PERMISSION` as denied, including an item SpiceDB couldn't check.
+If either call fails, stop: don't fall back to unfiltered results.
+
+When `lookup_allowed_ids` returns an empty list, the user can view nothing.
+Skip the search instead of running it without a filter, and [decide what the user sees](/spicedb/modeling/protecting-a-list-endpoint#decide-on-a-semantic-for-an-empty-list) when nothing is left.
+
+## Filtering by Allowed IDs in Your Vector Database
+
+Pre-filtering only works if the vector search can take the allowed IDs as a filter.
+That filter is the only part that differs between vector databases.
+Each example below stores the SpiceDB document ID in a `doc_id` field next to the vector, and defines `search_allowed`, which takes the list from `lookup_allowed_ids`.
+Each one returns nothing for an empty list instead of searching without a filter.
+
+### Qdrant
+
+`client` is a `QdrantClient`, and `doc_id` is a payload field with a [payload index](https://qdrant.tech/documentation/manage-data/indexing/#payload-index), so Qdrant can apply the filter during the vector search without scanning every point's payload:
+
+```python
+from qdrant_client.models import FieldCondition, Filter, MatchAny
+
+
+def search_allowed(client, query_vector: list[float], allowed_ids: list[str], k: int = 5):
+    if not allowed_ids:
+        return []  # the user can view nothing, so don't search at all
+    return client.query_points(
+        collection_name="documents",
+        query=query_vector,
+        query_filter=Filter(
+            must=[FieldCondition(key="doc_id", match=MatchAny(any=allowed_ids))]
+        ),
+        limit=k,
+    ).points
+```
+
+Qdrant doesn't limit the number of values in `MatchAny` unless you set `condition_max_size` in [strict mode](https://qdrant.tech/documentation/ops-configuration/administration/).
+See [Filtering](https://qdrant.tech/documentation/search/filtering/) in the Qdrant docs.
+
+### Elasticsearch
+
+`es` is an `Elasticsearch` client, `doc_id` is a `keyword` field and `embedding` is a `dense_vector` field.
+The `terms` query goes in the kNN search's `filter`, so Elasticsearch applies it during the approximate search rather than after it:
+
+```python
+def search_allowed(es, query_vector: list[float], allowed_ids: list[str], k: int = 5):
+    if not allowed_ids:
+        return []  # the user can view nothing, so don't search at all
+    resp = es.search(
+        index="documents",
+        knn={
+            "field": "embedding",
+            "query_vector": query_vector,
+            "k": k,
+            "num_candidates": 100,
+            "filter": {"terms": {"doc_id": allowed_ids}},
+        },
+    )
+    return resp["hits"]["hits"]
+```
+
+A `terms` query accepts up to 65,536 values by default, set by the [`index.max_terms_count`](https://www.elastic.co/docs/reference/elasticsearch/index-settings/index-modules) index setting.
+See [kNN search](https://www.elastic.co/docs/solutions/search/vector/knn) in the Elasticsearch docs.
+
+### Pinecone
+
+`index` is a Pinecone `Index`, and `doc_id` is metadata on each record:
+
+```python
+def search_allowed(index, query_vector: list[float], allowed_ids: list[str], k: int = 5):
+    if not allowed_ids:
+        return []  # the user can view nothing, so don't search at all
+    return index.query(
+        vector=query_vector,
+        top_k=k,
+        filter={"doc_id": {"$in": allowed_ids}},
+        include_metadata=True,
+    ).matches
+```
+
+Pinecone limits each `$in` operator to 10,000 values, and a request with more fails.
+See [Filter by metadata](https://docs.pinecone.io/guides/search/filter-by-metadata) in the Pinecone docs.
+
+### Milvus
+
+`client` is a `MilvusClient`, and `doc_id` is a `VARCHAR` field in the collection.
+Passing the IDs through `filter_params` ([filter templating](https://milvus.io/docs/filtering-templating.md)) keeps a long list out of the expression text:
+
+```python
+def search_allowed(client, query_vector: list[float], allowed_ids: list[str], k: int = 5):
+    if not allowed_ids:
+        return []  # the user can view nothing, so don't search at all
+    results = client.search(
+        collection_name="documents",
+        data=[query_vector],
+        limit=k,
+        filter="doc_id in {allowed}",
+        filter_params={"allowed": allowed_ids},
+        output_fields=["doc_id"],
+    )
+    return results[0]  # hits for the one query vector
+```
+
+Milvus doesn't limit the `in` list itself; the request as a whole is capped by the proxy's `serverMaxRecvSize` setting, as the [Milvus FAQ](https://milvus.io/docs/product_faq.md) explains.
+
+### Weaviate
+
+`collection` is a Weaviate v4 collection, and `doc_id` is a `text` property created with `field` tokenization (`Property(name="doc_id", data_type=DataType.TEXT, tokenization=Tokenization.FIELD)`), so each ID only matches as a whole:
+
+```python
+from weaviate.classes.query import Filter
+
+
+def search_allowed(collection, query_vector: list[float], allowed_ids: list[str], k: int = 5):
+    if not allowed_ids:
+        return []  # the user can view nothing, so don't search at all
+    return collection.query.near_vector(
+        near_vector=query_vector,
+        limit=k,
+        filters=Filter.by_property("doc_id").contains_any(allowed_ids),
+    ).objects
+```
+
+With the default `word` tokenization, Weaviate splits IDs on punctuation, so an allowed `engineering-guide-006` also matches `engineering-guide-006-draft` and lets through a document the user can't view.
+See [Filters](https://docs.weaviate.io/weaviate/search/filters) in the Weaviate docs.
+
+## Using LangChain
+
+The [langchain-spicedb library](/spicedb/integrations/langchain-spicedb) packages both approaches for LangChain and LangGraph.
+`SpiceDBAuthFilter` post-filters what any retriever returns, and `SpiceDBPreFilterRetriever` takes a `filter_factory` that turns the allowed IDs into your vector store's filter, built the same way as the filters above.
+
+## Next Steps
+
+- [Secure Your Agentic RAG Pipelines With Fine Grained Authorization](/spicedb/tutorials/secure-rag-pipelines): build an agentic RAG pipeline with LangGraph and Qdrant, watch it leak, then secure it with post-filtering and pre-filtering
+- [Protecting a List Endpoint](/spicedb/modeling/protecting-a-list-endpoint): the same approaches for any list your API returns
+- [Use SpiceDB with LangChain & LangGraph](/spicedb/integrations/langchain-spicedb): add either approach to a LangChain chain, a LangGraph graph or an agent
+- [Agentic RAG authorization example](https://github.com/authzed/examples/tree/main/agentic-rag-authorization): a complete app with LangGraph, Elasticsearch and the langchain-spicedb library
