@@ -48,8 +48,10 @@ The pipeline is a LangGraph state machine in `agentic_rag/graph.py`, with Qdrant
 
 ### The Default Pipeline (max_attempts=1)
 
-1. **Pre-filter Node** (Deterministic): In pre-filter mode, asks SpiceDB which documents the user may see before anything is retrieved. In post-filter mode it does nothing.
-2. **Retrieval Node** (Deterministic): Embeds the query locally with fastembed and runs a vector search against Qdrant, returning the top 5 matches. If the pre-filter node handed it an allow-list, it applies that as a Qdrant payload filter.
+1. **Pre-filter Node** (Deterministic): In pre-filter mode, asks SpiceDB which documents the user may see before anything is retrieved.
+   In post-filter mode it does nothing.
+2. **Retrieval Node** (Deterministic): Embeds the query locally with fastembed and runs a vector search against Qdrant, returning the top 5 matches.
+   If the pre-filter node handed it an allow-list, it applies that as a Qdrant payload filter.
 3. **Authorization Node** (Deterministic, Security Boundary): Filters documents through SpiceDB permissions
 4. **Generation Node** (LLM): Generates final answer with authorized context + explanations
 
@@ -80,11 +82,11 @@ workflow.add_edge("retrieve", "authorize")  # Deterministic auth
 
 The system provides two interfaces:
 
-**1. Python** — direct programmatic access using `run_agentic_rag()` (sync) or `run_agentic_rag_async()` (async) from `agentic_rag/graph.py`.
+- **Python**: direct programmatic access using `run_agentic_rag()` (sync) or `run_agentic_rag_async()` (async) from `agentic_rag/graph.py`.
+- **Web UI**: a browser-based demo backed by a FastAPI server (`api/`) that serves the frontend from `ui/index.html`.
 
-**2. Web UI** — a browser-based demo backed by a FastAPI server (`api/`) that serves the frontend from `ui/index.html`.
-Launch it with `python run_ui.py`.
-The API exposes three endpoints:
+Launch the web UI with `python run_ui.py`.
+Its API exposes three endpoints:
 
 | Method | Path          | Description                            |
 | ------ | ------------- | -------------------------------------- |
@@ -234,7 +236,8 @@ She gets exactly two engineering guides plus the public set, seven documents out
 contractor_docs = ["engineering-guide-006", "engineering-guide-007"]
 ```
 
-> This schema is intentionally minimal. Production systems typically add hierarchical departments, role-based access, conditional permissions, and time-based access—SpiceDB's schema language supports all of these.
+> This schema is intentionally minimal.
+> Production systems typically add hierarchical departments, role-based access, conditional permissions, and time-based access—SpiceDB's schema language supports all of these.
 
 ### The Trust Model
 
@@ -292,7 +295,8 @@ python examples/setup_environment.py
 
 Two things happen here:
 
-- **Qdrant setup** embeds all 50 sample documents locally with fastembed (`bge-small-en-v1.5`, 384-dim; the model downloads once on first run) and uploads them into a vector collection. Each document's `doc_id` lives in the point _payload_ (Qdrant point IDs are integers), which is what the pre-filter matches on later.
+- **Qdrant setup** embeds all 50 sample documents locally with fastembed (`bge-small-en-v1.5`, 384-dim; the model downloads once on first run) and uploads them into a vector collection.
+  Each document's `doc_id` lives in the point _payload_ (Qdrant point IDs are integers), which is what the pre-filter matches on later.
 - **SpiceDB setup** loads the authorization schema and writes the relationships: department memberships, document viewers, cross-department access, individual exceptions, and the contractor `dana`.
 
 Check that SpiceDB has the relationships in place:
@@ -865,11 +869,11 @@ Only two of Dana's seven documents cleared the relevance floor, so the model got
 
 ### Performance
 
-**1. Batch Permission Checks**
+#### Batch Permission Checks
 
 As covered earlier, `CheckBulkPermissions` is faster than sequential checks.
 
-**2. Structured Logging**
+#### Structured Logging
 
 The `log_node_execution` context manager in `agentic_rag/node_helpers.py` records timing for every node it wraps and outputs structured JSON:
 
@@ -889,12 +893,12 @@ finally:
 
 ### Security Best Practices
 
-**1. Fail Closed**
+#### Fail Closed
 
 The authorization node has no fallback path.
 If SpiceDB returns an error, the exception stops the graph, so no documents proceed to generation without explicit authorization.
 
-**2. Audit Logging**
+#### Audit Logging
 
 The authorization node records every decision:
 
@@ -912,13 +916,13 @@ logger.info(
 
 Combined with timing from `log_node_execution`, these logs cover security incident investigation, compliance auditing, access pattern analysis, and performance monitoring.
 
-**3. Don't Tell Users What They Can't See**
+#### Don't Tell Users What They Can't See
 
 The workshop's `/api/query` endpoint returns the ID and title of every denied document because it makes the demo easy to follow.
 In production, that's a leak of its own: a title like "Q3 layoffs plan" says plenty without anyone opening the document.
 Return only the documents the user is allowed to see, and keep the denied IDs in your server-side logs for auditing.
 
-**4. Input Validation and Rate Limiting**
+#### Input Validation and Rate Limiting
 
 `agentic_rag/validation.py` validates all inputs before processing.
 Subject IDs accept only alphanumeric characters, underscores, and hyphens.
@@ -937,9 +941,14 @@ The same client code works against every Qdrant deployment, from this single con
 
 Three patterns show up the moment you take this to a real corpus:
 
-1. **Over-fetch to recover post-filter recall.** Retrieve `k x N` candidates, run the permission check, then keep the first `k` that survive. `CheckBulkPermissions` keeps the extra checks to one round trip.
-2. **Compose the permission filter with metadata filters.** Because the pre-filter is already a Qdrant `Filter`, you add more `FieldCondition`s next to the `doc_id` allow-list, and the vector search honors all of them at once.
-3. **Authorize at the chunk, not the document.** Carry a resource ID onto each chunk (its own object, or the parent document's ID) and run the permission check per chunk. A chunk can inherit its document's grants through one relationship instead of being re-shared by hand.
+1. **Over-fetch to recover post-filter recall.**
+   Retrieve `k x N` candidates, run the permission check, then keep the first `k` that survive.
+   `CheckBulkPermissions` keeps the extra checks to one round trip.
+2. **Compose the permission filter with metadata filters.**
+   Because the pre-filter is already a Qdrant `Filter`, you add more `FieldCondition`s next to the `doc_id` allow-list, and the vector search honors all of them at once.
+3. **Authorize at the chunk, not the document.**
+   Carry a resource ID onto each chunk (its own object, or the parent document's ID) and run the permission check per chunk.
+   A chunk can inherit its document's grants through one relationship instead of being re-shared by hand.
 
 Keep going with:
 
