@@ -62,9 +62,13 @@ export default withNextra({
       // secure-rag-pipelines moved into the new Tutorials section; the
       // langchain/langgraph RAG page was folded into the langchain-spicedb
       // integration page.
+      // In December 2026 the Jupyter-notebook tutorials (ai-agent-authorization)
+      // and the Weaviate agentic-rag tutorial were retired in favor of the Qdrant
+      // tutorial at secure-rag-pipelines, so every retired URL, old Ops ones
+      // included, points straight at it with no redirect chain.
       {
         source: "/spicedb/ops/ai-agent-authorization",
-        destination: "/spicedb/tutorials/ai-agent-authorization",
+        destination: "/spicedb/tutorials/secure-rag-pipelines",
         permanent: true,
       },
       {
@@ -75,6 +79,16 @@ export default withNextra({
       {
         source: "/spicedb/ops/spicedb-langchain-langgraph-rag",
         destination: "/spicedb/integrations/langchain-spicedb",
+        permanent: true,
+      },
+      {
+        source: "/spicedb/tutorials/agentic-rag",
+        destination: "/spicedb/tutorials/secure-rag-pipelines",
+        permanent: true,
+      },
+      {
+        source: "/spicedb/tutorials/ai-agent-authorization",
+        destination: "/spicedb/tutorials/secure-rag-pipelines",
         permanent: true,
       },
       // /spicedb/getting-started, /authzed/guides, and /materialize/getting-started
