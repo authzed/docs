@@ -121,22 +121,6 @@ const ArrowIcon = () => (
   </svg>
 );
 
-const SearchIcon = ({ size = 16 }: { size?: number }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth={1.9}
-    strokeLinecap="round"
-    aria-hidden="true"
-  >
-    <circle cx="11" cy="11" r="8" />
-    <path d="m21 21-4.3-4.3" />
-  </svg>
-);
-
 /* Hero texture — the relationship graph as an ambient field. Straight edges, a
    dense jittered lattice of objects with many connections, several relations
    lighting up as signals travel them, and a hard radial fade at every border so
@@ -339,18 +323,6 @@ function HeroGraph() {
   );
 }
 
-/** Focus Nextra's navbar search so the hero search affordance works. */
-function openSearch() {
-  if (typeof document === "undefined") return;
-  const input = document.querySelector<HTMLInputElement>(
-    '.nextra-search input, input[type="search"]',
-  );
-  if (input) {
-    input.focus();
-    input.click();
-  }
-}
-
 export function DocsHome({
   releases,
   whatsNew,
@@ -379,18 +351,6 @@ export function DocsHome({
                   Get started with SpiceDB
                   <ArrowIcon />
                 </Lnk>
-                <button
-                  className="hero-search"
-                  type="button"
-                  onClick={openSearch}
-                  aria-label="Search the documentation"
-                >
-                  <span className="ico">
-                    <SearchIcon />
-                  </span>
-                  <span className="grow">Search the docs…</span>
-                  <kbd>⌘K</kbd>
-                </button>
               </div>
             </div>
             <HeroGraph />
