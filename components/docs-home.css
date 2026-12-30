@@ -415,43 +415,6 @@ body:has(.docs-home) {
   gap: 22px;
   flex-wrap: wrap;
 }
-.docs-home .hero-search {
-  display: inline-flex;
-  align-items: center;
-  gap: 11px;
-  min-width: min(420px, 80vw);
-  border: 1px solid hsl(var(--stone-700));
-  border-radius: 10px;
-  padding: 13px 14px;
-  background: hsl(var(--stone-950) / 0.4);
-  color: hsl(var(--stone-400));
-  font-size: 14px;
-  cursor: pointer;
-  text-align: left;
-  font-family: var(--font-sans);
-  transition:
-    border-color 220ms ease,
-    background 220ms ease;
-}
-.docs-home .hero-search:hover {
-  border-color: hsl(var(--stone-500));
-  background: hsl(var(--stone-900) / 0.5);
-}
-.docs-home .hero-search .ico {
-  color: hsl(var(--stone-500));
-  display: flex;
-}
-.docs-home .hero-search .grow {
-  flex: 1;
-}
-.docs-home .hero-search kbd {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: hsl(var(--stone-400));
-  border: 1px solid hsl(var(--stone-700));
-  border-radius: 5px;
-  padding: 2px 6px;
-}
 .docs-home .hero-aside {
   font-family: var(--font-mono);
   font-size: 11px;

@@ -1,11 +1,13 @@
 import { Layout, Navbar, Footer } from "nextra-theme-docs";
 import Link from "next/link";
-import { Head, Search, Banner } from "nextra/components";
+import { Anchor, Head, Banner } from "nextra/components";
+import { DiscordIcon, GitHubIcon } from "nextra/icons";
 import { getPageMap } from "nextra/page-map";
 import "nextra-theme-docs/style.css";
 import Logo from "@/components/icons/logo.svg";
 import LogoIcon from "@/components/icons/logo-icon.svg";
 import BannerContents from "@/components/banner";
+import { DocsSearch } from "@/components/docs-search";
 import Providers from "@/components/providers";
 import { TocExtraContent } from "@/components/toc-extra-content";
 import { ContentStatus } from "@/components/content-status";
@@ -77,9 +79,16 @@ export default async function RootLayout({ children }) {
         </span>
       }
       logoLink="/"
-      chatLink="https://authzed.com/discord"
-      projectLink="https://github.com/authzed/spicedb"
     >
+      {/* Not Layout's `search`, which Nextra moves into the menu on phones. The
+          icon links are here too so that search comes before them. */}
+      {enableSearch && <DocsSearch />}
+      <Anchor href="https://github.com/authzed/spicedb">
+        <GitHubIcon height="24" aria-label="Project repository" />
+      </Anchor>
+      <Anchor href="https://authzed.com/discord">
+        <DiscordIcon width="24" />
+      </Anchor>
       <Link href="https://authzed.com/schedule-demo" className="nav-cta">
         Book a demo
       </Link>
@@ -142,7 +151,7 @@ export default async function RootLayout({ children }) {
           }
           darkMode
           docsRepositoryBase="https://github.com/authzed/docs/tree/main"
-          search={enableSearch && <Search />}
+          search={false}
           sidebar={{
             defaultMenuCollapseLevel: 1,
             toggleButton: true,

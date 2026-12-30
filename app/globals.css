@@ -30,6 +30,11 @@
   --violet-700: 255 50% 46%;
   --sand-300: 30 75% 42%;
   --blue-500: 200 75% 40%;
+
+  /* shadcn/ui tokens, on Nextra's own theme colors. */
+  --popover-foreground: var(--x-color-gray-800);
+  --muted-foreground: var(--x-color-gray-600);
+  --border: var(--x-color-gray-200);
 }
 
 html.dark {
@@ -48,6 +53,21 @@ html.dark {
   --violet-700: 255 58% 43.9%;
   --sand-300: 28 100% 72%;
   --blue-500: 195 73.4% 63.1%;
+
+  --popover-foreground: var(--x-color-gray-300);
+  --muted-foreground: var(--x-color-gray-400);
+  --border: var(--x-color-neutral-800);
+}
+
+/* Exposed to Tailwind as `bg-popover`, `text-muted-foreground`, etc. `inline`
+   so the utilities follow the light/dark values above. */
+@theme inline {
+  --color-popover: var(--x-color-nextra-bg);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: color-mix(in oklab, var(--x-color-primary-500) 10%, transparent);
+  --color-accent-foreground: var(--x-color-primary-600);
+  --color-border: var(--border);
 }
 
 @theme {
@@ -280,6 +300,12 @@ html.dark-mode {
   color: currentColor;
   opacity: 0.5;
 }
+/* The narrowest phones can't fit this beside the four navbar icons. */
+@media (max-width: 374px) {
+  .docs-logo-slug {
+    display: none;
+  }
+}
 
 /* ── Navbar CTA — "Book a demo" promoted from the page TOC to the top nav so
    the primary conversion action is persistent instead of lost beside a short
@@ -453,4 +479,14 @@ article table td:last-child {
    the border to keep body text readable on the tint. */
 html:not(.dark) .nextra-callout {
   color: hsl(from hsl(var(--co)) h s calc(l - 10));
+}
+
+/* ── Section links on phones — there the announcement bar stays pinned above
+   the navbar, but Nextra clears room only for the navbar, which leaves the
+   linked heading hidden. Same selector as Nextra's rule, plus
+   `:root` to outrank it, since its stylesheet loads after this one. */
+@media not all and (min-width: 768px) {
+  html:root:not(:has(*:focus)) {
+    scroll-padding-top: calc(var(--nextra-navbar-height) + var(--nextra-banner-height, 0px));
+  }
 }
