@@ -869,9 +869,9 @@ The `QueryRequest` Pydantic model enforces `max_attempts` between 1 and 5, preve
 ### Installation
 
 ```bash
-# 1. Clone the reference implementation
-git clone https://github.com/authzed/examples.git
-cd agentic-rag-authorization
+# 1. Clone the reference implementation. The Weaviate version is on the weaviate branch
+git clone --branch weaviate https://github.com/authzed/examples.git
+cd examples/agentic-rag-authorization
 
 # 2. Start services (Weaviate + SpiceDB)
 docker-compose up -d
@@ -881,9 +881,8 @@ python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 
-# 4. Configure environment
-cp .env.example .env
-# Edit .env with your OpenAI API key
+# 4. Configure environment: create .env with your OpenAI API key
+echo "OPENAI_API_KEY=sk-..." > .env
 
 # 5. Initialize data (loads schema, relationships, and documents)
 python3 examples/setup_environment.py
@@ -898,7 +897,7 @@ python3 run_ui.py
 
 ### Environment Variables
 
-Configure the system via `.env` (copy from `.env.example`):
+Configure the system via a `.env` file in `agentic-rag-authorization`:
 
 ```bash
 # Required
